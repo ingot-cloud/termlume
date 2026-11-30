@@ -3989,12 +3989,7 @@ function attachTerminal(tab) {
   const paths = terminalPaths.observe(terminal, (path, text, mayProbe) => {
     void openLinkedTerminalPath(tab, path, text, mayProbe).catch((error) => status(message(error)));
   }, () => {}, () => tab.kind === 'shell' && tab.status === 'ready');
-  view.addEventListener('contextmenu', (event) => {
-    const selected = terminal.getSelection().trim();
-    if (!selected || selected.includes('\n') || !readySession(origin(tab))) return;
-    event.preventDefault();
-    void chooseTerminalPath(tab, selected).catch((error) => status(message(error)));
-  });
+  surface.addEventListener('contextmenu', event => openTerminalMenu(tab, event));
   terminal.attachCustomKeyEventHandler(event => keyboard.terminalKey(event, terminal.hasSelection()));
   terminal.onData((data) => {
     paths.invalidate(data);
@@ -4120,7 +4115,7 @@ function selectTab(tab, view = tab?.kind === 'new' ? 'new-tab' : tab ? 'session'
 
 function focusTerminal(tab) {
   if (tab?.connectionPage && !tab.connectionPage.hidden) return;
-  if (active === tab && !vaultStatus.locked && !dialog.open && !fileEditor.open && !$('key-dialog').open && !$('session-switcher').open) {
+  if (active === tab && !hostMenu && !vaultStatus.locked && !dialog.open && !fileEditor.open && !$('key-dialog').open && !$('session-switcher').open) {
     tab?.terminal?.focus();
   }
 }
@@ -5447,6 +5442,44 @@ function readySession(tab, attempt = tab?.attempts) {
   return !vaultStatus.locked && tab?.status === 'ready' && tabs.get(tab.id) === tab && tab.attempts === attempt;
 }
 
+function canClearTerminal(tab) {
+  return tab?.terminal?.buffer.active.type === 'normal' && tab.terminal.modes.mouseTrackingMode === 'none' &&
+    (!tab.connectionPage || tab.connectionPage.hidden);
+}
+
+function clearTerminalDisplay(tab) {
+  if (!canClearTerminal(tab)) return;
+  tab.search.clearDecorations();
+  tab.rendering.clear(() => {
+    tab.paths.displayCleared();
+    tab.terminal.scrollToBottom();
+    if (active === tab) renderTerminalBottom();
+  });
+}
+
+function openTerminalMenu(tab, event) {
+  if (!canClearTerminal(tab) || vaultStatus.locked || dialog.open || fileEditor.open) return;
+  event.preventDefault();
+  const selected = tab.terminal.getSelection().trim();
+  const link = keyboard.primary(event) && tab.paths.linkAt(event.clientX, event.clientY);
+  if (active !== tab) selectTab(tab);
+  const actions = [];
+  if (readySession(origin(tab))) {
+    if (link) {
+      const follow = button('跟踪日志（tail -f）', () => openLinkedTerminalPath(tab, link.path, link.text, link.mayProbe, 'follow'));
+      follow.title = link.path || link.text;
+      actions.push(follow);
+    }
+    if (selected && !selected.includes('\n')) actions.push(button('打开远端路径', () => chooseTerminalPath(tab, selected)));
+  }
+  const clear = button('清空当前终端显示', () => clearTerminalDisplay(tab));
+  clear.append(node('kbd', '', keyboard.label('K', true)));
+  clear.setAttribute('aria-keyshortcuts', keyboard.aria('K', true));
+  actions.push(clear);
+  closeHostMenu();
+  showActionMenu('终端操作', tab.terminal.textarea, actions, event.clientX, event.clientY);
+}
+
 function renderTerminalBottom() {
   const control = $('terminal-bottom');
   const buffer = active?.terminal?.buffer.active;
@@ -5463,19 +5496,19 @@ async function currentTerminalDirectory(tab) {
   return terminalPaths.absolute(probed) ? probed : undefined;
 }
 
-async function openLinkedTerminalPath(source, path, text, mayProbe = true) {
-  if (path) return openTerminalPath(source, path);
+async function openLinkedTerminalPath(source, path, text, mayProbe = true, action = 'open') {
+  if (path) return openTerminalPath(source, path, undefined, action);
   const tab = origin(source);
   if (active !== source || !readySession(tab) || dialog.open || fileEditor.open) return;
   const attempt = tab.attempts;
   const directory = mayProbe && source === tab ? await currentTerminalDirectory(tab) : undefined;
   if (active !== source || !readySession(tab, attempt) || dialog.open || fileEditor.open) return;
   const resolved = terminalPaths.resolve(text, directory);
-  if (resolved) return openTerminalPath(source, resolved);
-  return chooseTerminalPath(source, text, directory || '');
+  if (resolved) return openTerminalPath(source, resolved, undefined, action);
+  return chooseTerminalPath(source, text, directory || '', action);
 }
 
-async function chooseTerminalPath(source = active, selected, knownDirectory) {
+async function chooseTerminalPath(source = active, selected, knownDirectory, action = 'open') {
   const tab = origin(source);
   if (!readySession(tab) || active !== source || dialog.open) return;
   const attempt = tab.attempts;
@@ -5484,7 +5517,7 @@ async function chooseTerminalPath(source = active, selected, knownDirectory) {
   const value = input(selected ? terminalPaths.resolve(selected, directory) || selected : directory);
   value.placeholder = '/var/log/app.log';
   const fields = [field('路径', value),
-    node('p', 'muted', `可按住 ${keyboard.modifier} 单击路径，也可选中文字后右键打开此窗口。请核对远端路径。`)];
+    node('p', 'muted', `按住 ${keyboard.modifier} 单击可打开路径，按住 ${keyboard.modifier} 右键单击文件可跟踪日志。`)];
   if (source.kind === 'shell') {
     const report = String.raw`termlume_report_dir() { if [[ $PWD != *[[:cntrl:]]* ]]; then printf '\033]1337;CurrentDir=%s\007' "$PWD"; fi; }`;
     const bash = report + String.raw`; PROMPT_COMMAND+=(termlume_report_dir); PS1+='\[\e]133;B\a\]'`;
@@ -5494,21 +5527,31 @@ async function chooseTerminalPath(source = active, selected, knownDirectory) {
       node('strong', '', 'Bash 5.1+'), node('code', 'command-preview', bash),
       node('strong', '', 'Zsh'), node('code', 'command-preview', zsh)));
   }
-  const inspected = await prompt('远端路径', fields, '打开', () => {
+  const inspected = await prompt('远端路径', fields, action === 'follow' ? '跟踪日志' : '打开', () => {
     const path = terminalPaths.resolve(value.value, directory);
     if (!path) throw new Error('请输入有效的远端路径。');
     if (!readySession(tab, attempt)) throw new Error('SSH 会话已变化，请重新选择路径。');
     return api.files.inspect({ id: tab.id, path });
   });
-  if (inspected && readySession(tab, attempt)) await openTerminalPath(source, inspected.path, inspected);
+  if (inspected && readySession(tab, attempt)) await openTerminalPath(source, inspected.path, inspected, action);
 }
 
-async function openTerminalPath(source, candidate, inspected) {
+async function openTerminalPath(source, candidate, inspected, action = 'open') {
   const tab = origin(source);
   if (active !== source || !readySession(tab) || dialog.open || fileEditor.open) return;
   const attempt = tab.attempts;
   const { path, kind, downloadable } = inspected || await api.files.inspect({ id: tab.id, path: candidate });
   if (active !== source || !readySession(tab, attempt) || dialog.open || fileEditor.open) return;
+
+  if (action === 'follow') {
+    if (kind !== 'file') throw new Error('请选择普通文件来跟踪日志。');
+    const request = { action, argument: path, lines: 100 };
+    const preview = await api.commands.preview(request);
+    if (active === source && readySession(tab, attempt) && !dialog.open && !fileEditor.open) {
+      await openCommandOutput(tab, request, preview);
+    }
+    return;
+  }
 
   const detail = node('p', '', endpoint(tab.host), ' · ', node('code', '', path));
   const downloadPath = () => downloadRemotePath(tab, attempt, path);
@@ -7233,6 +7276,13 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && serverInfoOpen && $('server-info').contains(document.activeElement)) { event.preventDefault(); toggleServerInfo(); return; }
   const action = keyboard.action(event);
   if (!action) return;
+  if (action === 'clear-terminal') {
+    if (canClearTerminal(active) && active.surface.contains(event.target)) {
+      event.preventDefault();
+      clearTerminalDisplay(active);
+    }
+    return;
+  }
   event.preventDefault();
   if (action === 'navigation') { toggleNav.click(); return; }
   if (action === 'files') { if (origin()) toggleFiles(); return; }

@@ -128,9 +128,9 @@
       freshDirectory = false;
     });
 
-    function provideLinks(line, callback) {
-      if (!ordinaryBuffer()) { callback(undefined); return; }
-      const links = linksForRow(terminal.buffer.active, line - 1, (row) => {
+    function rowLinks(line) {
+      if (!ordinaryBuffer()) return [];
+      return linksForRow(terminal.buffer.active, line - 1, (row) => {
         const index = directories.findLastIndex(({ marker }) => marker.line <= row);
         if (index < 0) return undefined;
         const { path, marker } = directories[index];
@@ -139,12 +139,19 @@
         // relative output when the reports surrounding that output agree.
         if (next ? next.path === path : freshDirectory && row === marker.line) return path;
       });
-      callback(links.map(({ path, text, range }) => ({
+    }
+
+    function mayProbe(range) {
+      const last = directories.at(-1);
+      return !last || range.start.y - 1 >= last.marker.line;
+    }
+
+    function provideLinks(line, callback) {
+      callback(rowLinks(line).map(({ path, text, range }) => ({
         text, range,
         activate: (event) => {
           if (window.keyboardShortcuts.primary(event) && event.button === 0) {
-            const last = directories.at(-1);
-            activate(path, text, !last || range.start.y - 1 >= last.marker.line);
+            activate(path, text, mayProbe(range));
           }
         }
       })));
@@ -152,6 +159,20 @@
     terminal.registerLinkProvider({ provideLinks });
 
     return {
+      linkAt(clientX, clientY) {
+        const rect = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
+        if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return;
+        const x = 1 + Math.floor((clientX - rect.left) / rect.width * terminal.cols);
+        const y = 1 + terminal.buffer.active.viewportY + Math.floor((clientY - rect.top) / rect.height * terminal.rows);
+        const link = rowLinks(y).find(({ range: { start, end } }) =>
+          (y > start.y || x >= start.x) && (y < end.y || x <= end.x));
+        if (link) return { ...link, mayProbe: mayProbe(link.range) };
+      },
+      displayCleared() {
+        for (const { marker } of directories.slice()) marker.dispose();
+        prompt = undefined;
+        if (freshDirectory && reported) report(reported);
+      },
       get directory() { return reported; },
       get uploadDirectory() { return freshDirectory && ordinaryBuffer() ? reported : undefined; },
       get emptyPrompt() {

@@ -15,6 +15,7 @@
       return event.code === 'BracketLeft' ? 'previous-tab' : 'next-tab';
     }
     if (['+', '='].includes(key)) return 'zoom-in';
+    if (event.shiftKey && key === 'k') return 'clear-terminal';
     if (event.shiftKey) return;
     if (/^[1-9]$/.test(key)) return `tab-${key}`;
     return { b: 'navigation', e: 'files', t: 'new-tab', w: 'close-tab', k: 'search',

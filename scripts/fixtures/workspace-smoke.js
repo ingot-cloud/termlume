@@ -1018,6 +1018,36 @@
     selectTab(staging); await tick();
     assert(origin() === staging && $('files').textContent.includes('API 预发'), '切换会话同步文件目标');
     splitLayout = {panes:[production.id,staging.id],direction:'horizontal',ratio:50}; selectTab(production); await tick();
+    {
+      const write = (tab, text) => new Promise(resolve => tab.rendering.write(text, resolve));
+      const lines = tab => {
+        const buffer = tab.terminal.buffer.active;
+        return Array.from({length: buffer.length}, (_, y) => buffer.getLine(y).translateToString(true)).join('\n');
+      };
+      const inputCount = () => previewCalls.filter(([type]) => type === 'input').length;
+      const before = inputCount();
+      await write(staging, '\r\nOTHER-PANE');
+      production.rendering.write('\r\n' + 'OLD-LOG\r\n'.repeat(production.terminal.rows + 5) + 'partial-log');
+      production.terminal.textarea.dispatchEvent(new KeyboardEvent('keydown', {key:'K', shiftKey:true,
+        [keyboard.isMac ? 'metaKey' : 'ctrlKey']:true, bubbles:true, cancelable:true}));
+      await write(production, 'NEW-LOG');
+      assert(lines(production).trim() === 'NEW-LOG' && production.terminal.buffer.active.baseY === 0 &&
+        lines(staging).includes('OTHER-PANE') && inputCount() === before, '清屏快捷键隔开前后输出，只清当前窗格及回滚，不发送 SSH 输入');
+      selectTab(staging); await tick();
+      production.surface.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
+      hostMenu.panel.querySelector('[aria-keyshortcuts]').click();
+      await write(production, '/log.json');
+      assert(active === production && lines(production).trim() === '/log.json' && lines(staging).includes('OTHER-PANE'),
+        '在非活动窗格右键清屏作用于点击的窗格');
+      const rect = production.surface.querySelector('.xterm-screen').getBoundingClientRect();
+      production.surface.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, button:2,
+        clientX:rect.left + 1, clientY:rect.top + 1, [keyboard.isMac ? 'metaKey' : 'ctrlKey']:true}));
+      findButton(hostMenu.panel, '跟踪日志（tail -f）').click(); await tick();
+      assert(active.kind === 'command' && active.sessionId === production.id && previewCalls.some(([type, value]) =>
+        type === 'command-start' && value.id === active.id && value.request.action === 'follow' && value.request.argument === '/log.json') &&
+        inputCount() === before, '修饰键右键文件在所属 SSH 会话新开跟踪标签，保留原终端输入');
+      await closeTab(active); selectTab(production); await tick();
+    }
     const connectCount = previewCalls.filter(([type]) => type === 'connect').length;
     splitGrip.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
     assert(splitLayout.tree.ratio === 55 && connectCount === previewCalls.filter(([type]) => type === 'connect').length, '分屏调整保留连接');

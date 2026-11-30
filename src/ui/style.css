@@ -188,6 +188,7 @@ code, kbd { font-family: SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .settings-fields .group-tree-actions { margin-left: auto; }
 .host-menu { position: fixed; z-index: 10; display: grid; grid-template-columns: minmax(0, 1fr); width: max-content; min-width: min(230px, calc(100vw - 16px)); max-width: min(360px, calc(100vw - 16px)); padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--raise); box-shadow: var(--popup-shadow); }
 .host-menu button { width: 100%; min-height: 36px; height: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.host-menu button kbd { float: right; margin-left: 18px; }
 .sort-menu-label { padding: 6px 8px 3px; color: var(--muted); font-size: 12px; }
 .host-menu [role="menuitemradio"][aria-checked="true"] { background: var(--selected); color: var(--accent); }
 .host-menu [role="menuitemradio"]::after { content: ''; display: inline-block; width: 18px; float: right; }

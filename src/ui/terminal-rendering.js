@@ -15,10 +15,14 @@
         fit();
         for (const resolve of operation.done) resolve();
       } else {
+        if (operation.type === 'clear') {
+          if (terminal.buffer.active.type !== 'normal' || terminal.modes.mouseTrackingMode !== 'none') continue;
+          terminal.clearSelection();
+        }
         writing = true;
         terminal.write(operation.data, () => {
           writing = false;
-          try { operation.done?.(); }
+          try { if (!disposed || operation.type === 'write') operation.done?.(); }
           finally { drain(); }
         });
       }
@@ -29,6 +33,12 @@
     write(data, done) {
       if (disposed) { done?.(); return; }
       queue.push({ type: 'write', data, done });
+      drain();
+    },
+    clear(done) {
+      if (disposed) return;
+      // Erase the display and scrollback, then home the cursor between SSH frames.
+      queue.push({ type: 'clear', data: '\x1b[2J\x1b[3J\x1b[H', done });
       drain();
     },
     fit() {
@@ -44,7 +54,7 @@
       disposed = true;
       for (const operation of queue.splice(0)) {
         if (operation.type === 'fit') for (const resolve of operation.done) resolve();
-        else operation.done?.();
+        else if (operation.type === 'write') operation.done?.();
       }
     }
   };

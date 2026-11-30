@@ -16,6 +16,9 @@ test('Windows uses Ctrl and macOS uses Command for app shortcuts and hints', () 
     assert.equal(keyboard.label('S'), platform === 'Win32' ? 'Ctrl+S' : '⌘S');
     assert.equal(keyboard.aria('K'), platform === 'Win32' ? 'Control+K' : 'Meta+K');
     assert.equal(keyboard.action(event('+', { [modifier]: true, shiftKey: true })), 'zoom-in');
+    const clear = event('K', { [modifier]: true, shiftKey: true });
+    assert.equal(keyboard.action(clear), 'clear-terminal');
+    assert.equal(keyboard.terminalKey(clear, false), false);
     assert.equal(keyboard.action(event('{', { [modifier]: true, shiftKey: true, code: 'BracketLeft' })), 'previous-tab');
   }
   assert.equal(create('Win32').action(event('Tab', { ctrlKey: true })), 'next-tab');
@@ -61,12 +64,21 @@ test('terminal path links require the platform modifier before opening a remote 
       modes: { mouseTrackingMode: 'none' }, parser: { registerOscHandler() {} },
       registerLinkProvider: value => { provider = value; }
     };
-    window.terminalPaths.observe(terminal, path => opened.push(path), () => {}, () => true);
+    const paths = window.terminalPaths.observe(terminal, path => opened.push(path), () => {}, () => true);
     let link;
     provider.provideLinks(1, links => { [link] = links; });
     link.activate(event('', { button: 0 }));
     assert.equal(opened.length, 0);
     link.activate(event('', { button: 0, [platform === 'Win32' ? 'ctrlKey' : 'metaKey']: true }));
     assert.deepEqual(opened, [text]);
+    terminal.cols = 20;
+    terminal.rows = 2;
+    terminal.buffer.active.viewportY = 0;
+    terminal.element = { querySelector: () => ({ getBoundingClientRect: () =>
+      ({ left: 100, right: 300, top: 20, bottom: 60, width: 200, height: 40 }) }) };
+    assert.equal(paths.linkAt(115, 24)?.text, text);
+    assert.equal(paths.linkAt(295, 24), undefined);
+    terminal.buffer.active.viewportY = 5;
+    assert.equal(paths.linkAt(115, 24), undefined);
   }
 });
