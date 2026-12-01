@@ -1124,14 +1124,24 @@ async fn canonical_entry(sftp: &SftpSession, path: &str) -> Result<String, Strin
         .map_err(error)?;
     Ok(remote_join(&parent, file_name(name)?))
 }
-pub async fn mutation_preview(session: &Session, paths: Vec<String>) -> Result<Value, String> {
+pub async fn mutation_preview(session: &Session, paths: Vec<String>, recursive: bool) -> Result<Value, String> {
+    let sftp = open(session).await?;
+    let (roots, nodes) = mutation_tree(session, &sftp, paths, recursive).await?;
+    Ok(json!({"roots":roots,"nodes":nodes,"count":nodes.len()}))
+}
+
+async fn mutation_tree(
+    session: &Session,
+    sftp: &SftpSession,
+    paths: Vec<String>,
+    recursive: bool,
+) -> Result<(Vec<String>, Vec<RemoteNode>), String> {
     if paths.is_empty() || paths.len() > 100 {
         return Err("请选择 1–100 个项目。".into());
     }
-    let sftp = open(session).await?;
     let mut roots = Vec::new();
     for path in paths {
-        let path = canonical_entry(&sftp, &path).await?;
+        let path = canonical_entry(sftp, &path).await?;
         if path == "/" {
             return Err("不能对远端根目录执行此操作。".into());
         }
@@ -1162,7 +1172,7 @@ pub async fn mutation_preview(session: &Session, paths: Vec<String>) -> Result<V
         }
         let attrs = sftp.symlink_metadata(&path).await.map_err(error)?;
         let node = mutation_node(path.clone(), attrs);
-        if node.directory && !visited {
+        if recursive && node.directory && !visited {
             if sftp.canonicalize(&path).await.map_err(error)? != path {
                 return Err("目录路径已变化，请刷新。".into());
             }
@@ -1184,13 +1194,14 @@ pub async fn mutation_preview(session: &Session, paths: Vec<String>) -> Result<V
             nodes.push(node);
         }
     }
-    Ok(json!({"roots":roots,"nodes":nodes,"count":nodes.len()}))
+    Ok((roots, nodes))
 }
-pub async fn rename_remote(
+pub async fn rename_or_copy(
     session: &Session,
     source: &str,
     destination: &str,
     expected: RemoteNode,
+    copy: bool,
 ) -> Result<(), String> {
     let sftp = open(session).await?;
     let source = canonical_entry(&sftp, source).await?;
@@ -1198,29 +1209,147 @@ pub async fn rename_remote(
     if source == "/" || destination == "/" || source == destination {
         return Err("请指定不同的非根目录路径。".into());
     }
-    if remote_target(&sftp, &destination).await?.is_some() {
-        return Err("目标已存在，重命名不会覆盖已有项目。".into());
+    if expected.directory && destination.starts_with(&format!("{source}/")) {
+        return Err("目标目录位于源目录内，请选择其他位置。".into());
     }
-    if mutation_node(
-        source.clone(),
-        sftp.symlink_metadata(&source).await.map_err(error)?,
-    ) != expected
-    {
+    if remote_target(&sftp, &destination).await?.is_some() {
+        return Err("目标已存在，请选择其他名称或目录。".into());
+    }
+    let attrs = sftp.symlink_metadata(&source).await.map_err(error)?;
+    if !(attrs.file_type().is_file() || attrs.file_type().is_dir()) || mutation_node(source.clone(), attrs) != expected {
         return Err("源项目已变化，请刷新。".into());
     }
-    sftp.rename(source, destination).await.map_err(error)
+    if copy {
+        copy_remote(session, &sftp, &source, &destination, &expected).await
+    } else {
+        sftp.rename(source, destination).await.map_err(error)
+    }
+}
+
+fn mode_attrs(mode: u32) -> FileAttributes {
+    let mut attrs = FileAttributes::empty();
+    attrs.permissions = Some(mode & 0o777);
+    attrs
+}
+
+// OpenSSH reverses the two SFTP v3 SYMLINK fields. Probe with two private,
+// disposable names before sending a link target that might point outside the copy.
+async fn symlink_target_first(sftp: &SftpSession, dir: &str) -> Result<bool, String> {
+    let a = remote_join(dir, &format!(".termlume-{}", Uuid::new_v4()));
+    let b = remote_join(dir, &format!(".termlume-{}", Uuid::new_v4()));
+    sftp.symlink(&a, &b).await.map_err(error)?;
+    let target_first = remote_target(sftp, &a).await?.is_none();
+    sftp.remove_file(if target_first { &b } else { &a }).await.map_err(error)?;
+    Ok(target_first)
+}
+
+// Stage in the destination directory. Only publish after the whole tree is copied.
+async fn copy_remote(
+    session: &Session,
+    sftp: &SftpSession,
+    source: &str,
+    destination: &str,
+    expected: &RemoteNode,
+) -> Result<(), String> {
+    let (_, nodes) = mutation_tree(session, sftp, vec![source.to_owned()], true).await?;
+    if nodes.last() != Some(expected) {
+        return Err("源项目已变化，请刷新。".into());
+    }
+    let parent = destination.rsplit_once('/').ok_or("目标路径无效。")?.0;
+    let stage = remote_join(parent, &format!(".termlume-{}.part", Uuid::new_v4()));
+    let mut created = Vec::new();
+    let mut directories = Vec::new();
+    let mut target_first = None;
+    let result = async {
+        // The preview lists children first. Reverse it to create parents first.
+        for node in nodes.iter().rev() {
+            if session.cancel.is_cancelled() {
+                return Err("SSH 会话已断开。".into());
+            }
+            let target = format!("{stage}{}", &node.path[source.len()..]);
+            let attrs = sftp.symlink_metadata(&node.path).await.map_err(error)?;
+            let kind = attrs.file_type();
+            if kind.is_other() {
+                return Err(format!("目录包含无法复制的特殊文件：{}", node.path));
+            }
+            if canonical_entry(sftp, &node.path).await? != node.path
+                || &mutation_node(node.path.clone(), attrs.clone()) != node {
+                return Err("复制期间源路径已变化。".into());
+            }
+            if kind.is_symlink() {
+                let link = sftp.read_link(&node.path).await.map_err(error)?;
+                let reversed = match target_first {
+                    Some(known) => known,
+                    None => {
+                        let order = symlink_target_first(sftp, &stage).await?;
+                        target_first = Some(order);
+                        order
+                    }
+                };
+                let (first, second) = if reversed { (&link, &target) } else { (&target, &link) };
+                sftp.symlink(first, second).await.map_err(error)?;
+                created.push((target, false));
+                continue;
+            }
+            if node.directory {
+                sftp.create_dir(&target).await.map_err(error)?;
+                created.push((target.clone(), true));
+                sftp.set_metadata(&target, mode_attrs(0o700)).await.map_err(error)?;
+                directories.push((target, attrs.permissions.unwrap_or(0o700)));
+            } else {
+                let mut input = sftp.open(&node.path).await.map_err(error)?;
+                if &mutation_node(node.path.clone(), input.metadata().await.map_err(error)?) != node {
+                    return Err("复制期间源文件已变化。".into());
+                }
+                let mut output = sftp.open_with_flags_and_attributes(&target,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE, mode_attrs(0o600))
+                    .await.map_err(error)?;
+                created.push((target, false));
+                let size = tokio::select! {
+                    result = tokio::io::copy(&mut input, &mut output) => result.map_err(error)?,
+                    _ = session.cancel.cancelled() => return Err("SSH 会话已断开。".into()),
+                };
+                output.flush().await.map_err(error)?;
+                if attrs.size.is_some_and(|expected| size != expected) {
+                    return Err("复制期间源文件大小已变化。".into());
+                }
+                output.set_metadata(mode_attrs(attrs.permissions.unwrap_or(0o600))).await.map_err(error)?;
+                output.close().await.map_err(error)?;
+                input.close().await.map_err(error)?;
+            }
+        }
+        if mutation_tree(session, sftp, vec![source.to_owned()], true).await?.1 != nodes {
+            return Err("复制期间源项目已变化。".into());
+        }
+        for (dir, mode) in directories.iter().rev() {
+            sftp.set_metadata(dir, mode_attrs(*mode)).await.map_err(error)?;
+        }
+        publish_remote(session, sftp, &stage, destination, false).await
+    }.await;
+    if let Err(failure) = result {
+        // Remove only entries created by this copy. Restore directory access for cleanup.
+        for (dir, _) in &directories {
+            let _ = sftp.set_metadata(dir, mode_attrs(0o700)).await;
+        }
+        let mut clean = true;
+        for (path, directory) in created.iter().rev() {
+            let removed = if *directory { sftp.remove_dir(path).await } else { sftp.remove_file(path).await };
+            clean &= removed.is_ok();
+        }
+        return Err(if clean { failure } else { format!("{failure} 请检查临时路径 {stage}。") });
+    }
+    Ok(())
 }
 pub async fn remove_remote(
     session: &Session,
     roots: Vec<String>,
     expected: Vec<RemoteNode>,
 ) -> Result<Value, String> {
-    let current = mutation_preview(session, roots).await?;
-    let nodes: Vec<RemoteNode> = crate::parse(current["nodes"].clone())?;
+    let sftp = open(session).await?;
+    let (_, nodes) = mutation_tree(session, &sftp, roots, true).await?;
     if nodes != expected {
         return Err("项目或目录内容已变化，请重新预览删除范围。".into());
     }
-    let sftp = open(session).await?;
     let mut results = Vec::new();
     for node in nodes {
         let result = async {

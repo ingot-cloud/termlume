@@ -59,8 +59,9 @@ test('terminal path links require the platform modifier before opening a remote 
     const terminal = {
       buffer: { active: { type: 'normal', getNullCell() {}, getLine: row => row === 0 ? {
         length: text.length, isWrapped: false,
-        getCell: index => ({ getWidth: () => 1, getChars: () => text[index] })
+        getCell: index => ({ getWidth: () => 1, getChars: () => text[index] || '' })
       } : undefined }, onBufferChange() {} },
+      getSelectionPosition: () => ({ start: {x:0,y:0}, end: {x:4,y:0} }),
       modes: { mouseTrackingMode: 'none' }, parser: { registerOscHandler() {} },
       registerLinkProvider: value => { provider = value; }
     };
@@ -76,9 +77,11 @@ test('terminal path links require the platform modifier before opening a remote 
     terminal.buffer.active.viewportY = 0;
     terminal.element = { querySelector: () => ({ getBoundingClientRect: () =>
       ({ left: 100, right: 300, top: 20, bottom: 60, width: 200, height: 40 }) }) };
-    assert.equal(paths.linkAt(115, 24)?.text, text);
-    assert.equal(paths.linkAt(295, 24), undefined);
+    assert.equal(paths.hitAt(115, 24).link?.text, text);
+    assert.equal(paths.hitAt(115, 24).selected, true);
+    assert.equal(paths.hitAt(295, 24).selected, false);
+    assert.equal(paths.hitAt(295, 24).blank, true);
     terminal.buffer.active.viewportY = 5;
-    assert.equal(paths.linkAt(115, 24), undefined);
+    assert.equal(paths.hitAt(115, 24).blank, true);
   }
 });

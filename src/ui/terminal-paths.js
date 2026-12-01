@@ -20,7 +20,7 @@
 
   // A wrapped line can span several physical rows. Map string offsets back to
   // xterm cells so paths following wide CJK characters are still clickable.
-  function linksForRow(buffer, row, directory) {
+  function linksForRow(buffer, row, directory, includeBareNames) {
     let first = row;
     let last = row;
     while (buffer.getLine(first)?.isWrapped && row - first < 15) first--;
@@ -69,7 +69,7 @@
       const before = text.slice(0, match.index);
       const after = text.slice(match.index + match[0].length);
       const column = /\s{2,}$/.test(before) || /^\s{2,}\S/.test(after);
-      const simpleName = (lineText === match[0] || column) && /^[\p{L}\p{N}_. -]+$/u.test(value);
+      const simpleName = (includeBareNames || lineText === match[0] || column) && /^[\p{L}\p{N}_. -]+$/u.test(value);
       if (!value.includes('/') && !simpleName && !/^[\p{L}\p{N}_.-]+\.[\p{L}\p{N}_-]{1,16}$/u.test(value)) continue;
       addLink(value, match.index + Number(quoted));
     }
@@ -128,7 +128,7 @@
       freshDirectory = false;
     });
 
-    function rowLinks(line) {
+    function rowLinks(line, includeBareNames = false) {
       if (!ordinaryBuffer()) return [];
       return linksForRow(terminal.buffer.active, line - 1, (row) => {
         const index = directories.findLastIndex(({ marker }) => marker.line <= row);
@@ -138,7 +138,7 @@
         // A command can both change directory and print names. Only resolve
         // relative output when the reports surrounding that output agree.
         if (next ? next.path === path : freshDirectory && row === marker.line) return path;
-      });
+      }, includeBareNames);
     }
 
     function mayProbe(range) {
@@ -159,14 +159,19 @@
     terminal.registerLinkProvider({ provideLinks });
 
     return {
-      linkAt(clientX, clientY) {
+      hitAt(clientX, clientY) {
         const rect = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
-        if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return;
-        const x = 1 + Math.floor((clientX - rect.left) / rect.width * terminal.cols);
-        const y = 1 + terminal.buffer.active.viewportY + Math.floor((clientY - rect.top) / rect.height * terminal.rows);
-        const link = rowLinks(y).find(({ range: { start, end } }) =>
-          (y > start.y || x >= start.x) && (y < end.y || x <= end.x));
-        if (link) return { ...link, mayProbe: mayProbe(link.range) };
+        if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return { blank: true };
+        const x = Math.floor((clientX - rect.left) / rect.width * terminal.cols);
+        const y = terminal.buffer.active.viewportY + Math.floor((clientY - rect.top) / rect.height * terminal.rows);
+        const link = rowLinks(y + 1, true).find(({ range: { start, end } }) =>
+          (y + 1 > start.y || x + 1 >= start.x) && (y + 1 < end.y || x + 1 <= end.x));
+        const selection = terminal.getSelectionPosition();
+        const selected = selection && (y > selection.start.y || (y === selection.start.y && x >= selection.start.x)) &&
+          (y < selection.end.y || (y === selection.end.y && x < selection.end.x));
+        const cell = terminal.buffer.active.getLine(y)?.getCell(x);
+        return { link: link && { ...link, mayProbe: mayProbe(link.range) }, selected,
+          blank: !link && !cell?.getChars().trim() && cell?.getWidth() !== 0 };
       },
       displayCleared() {
         for (const { marker } of directories.slice()) marker.dispose();

@@ -2967,7 +2967,43 @@ async fn macos_remote_mutations_upload_directory_and_edit_conflicts() {
     let tree = root.join("tree");
     std::fs::create_dir_all(tree.join("nested/empty")).unwrap();
     std::fs::write(tree.join("nested/data.txt"), b"data").unwrap();
+    let dest = root.join("new location");
+    std::fs::create_dir(&dest).unwrap();
+    let shallow = call(&ws, "files:mutation-preview", json!({"id":tab,"paths":[tree],"recursive":false})).await;
+    assert_eq!(shallow["count"], 1);
+    let copied = dest.join("tree");
+    let mut request = json!({"id":tab,"source":tree,"destination":copied,"expected":shallow["nodes"][0]});
+    call(&ws, "files:copy", request.clone()).await;
+    assert!(copied.join("nested/empty").is_dir());
+    assert_eq!(std::fs::read(copied.join("nested/data.txt")).unwrap(), b"data");
+    assert!(dispatch(&ws, "files:copy", request.clone()).await.is_err());
+    request["destination"] = json!(tree.join("nested/child"));
+    for action in ["files:rename", "files:copy"] {
+        assert!(dispatch(&ws, action, request.clone()).await.is_err());
+        assert!(!tree.join("nested/child").exists());
+    }
+    let file_preview = call(&ws, "files:mutation-preview", json!({"id":tab,"paths":[target],"recursive":false})).await;
+    let copy = dest.join("copy ' name.txt");
+    call(&ws, "files:copy", json!({"id":tab,"source":target,"destination":copy,"expected":file_preview["nodes"][0]})).await;
+    let moved = tree.join("moved.txt");
+    let copy_preview = call(&ws, "files:mutation-preview", json!({"id":tab,"paths":[copy],"recursive":false})).await;
+    call(&ws, "files:rename", json!({"id":tab,"source":copy,"destination":moved,"expected":copy_preview["nodes"][0]})).await;
+    assert!(!copy.exists());
+    assert_eq!(std::fs::read(moved).unwrap(), b"original");
     std::os::unix::fs::symlink(&target, tree.join("link")).unwrap();
+    request["destination"] = json!(dest.join("with-link"));
+    std::os::unix::fs::symlink("../missing", tree.join("dangling")).unwrap();
+    call(&ws, "files:copy", request.clone()).await;
+    assert_eq!(std::fs::read_link(dest.join("with-link/link")).unwrap(), target);
+    assert_eq!(std::fs::read_link(dest.join("with-link/dangling")).unwrap(), PathBuf::from("../missing"));
+    let socket = tree.join("special.socket");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    request["destination"] = json!(dest.join("with-special"));
+    assert!(dispatch(&ws, "files:copy", request).await.is_err());
+    assert!(!dest.join("with-special").exists());
+    drop(listener);
+    std::fs::remove_file(socket).unwrap();
+    assert!(std::fs::read_dir(&dest).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with(".termlume-")));
     let preview = call(
         &ws,
         "files:mutation-preview",

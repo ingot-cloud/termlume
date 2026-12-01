@@ -1010,6 +1010,44 @@
       !findButton(hostMenu.panel, '下载所选项').disabled, '批量下载和文件操作归入所选项菜单');
     hostMenu.panel.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
     assert(!hostMenu && document.activeElement.textContent === '所选项 ⋯', '菜单 Esc 恢复触发器焦点');
+    {
+      const rowMenu = name => {
+        const row = [...$('files').querySelectorAll('.file-row')].find(row => row.querySelector('.file-entry')?.textContent === name);
+        row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, button:2}));
+        return hostMenu.panel;
+      };
+      const calls = [];
+      api.files.mutationPreview = async ({paths}) => ({roots:paths, count:1, nodes:paths.map(path => ({path, directory:path.endsWith('/nginx')}))});
+      api.files.remove = async value => { calls.push(['remove', value]); return value.roots.map(path => ({path,status:'done'})); };
+      for (const action of ['rename', 'copy']) api.files[action] = async value => { calls.push([action,value]); };
+      const base = production.files.directory;
+      let menu = rowMenu('nginx');
+      assert(findButton(menu,'跟踪日志（tail -f）').disabled && !findButton(menu,'移动到…').disabled &&
+        !menu.textContent.includes('清空当前终端显示'), '文件夹右键可移动、禁用日志且不显示清屏');
+      findButton(menu, '删除').click(); await tick();
+      assert(dialog.textContent.includes(base + '/nginx') && !dialog.textContent.includes('error.log'), '右键删除只预览点击的行，忽略其他勾选项');
+      findButton(dialog, '永久删除').click(); await tick();
+      findButton(dialog, '取消').click(); await tick();
+      assert(!calls.length && production.files.selected.has('error.log'), '未确认或取消时不执行删除并保留勾选');
+      for (const [label, action, value, destination] of [
+        ['重命名','rename','renamed.log',base + '/renamed.log'],
+        ['移动到…','rename','/archive','/archive/access.log'],
+        ['复制到…','copy','/archive','/archive/access.log']]) {
+        menu = rowMenu('access.log');
+        assert(!findButton(menu,'跟踪日志（tail -f）').disabled, '普通文件可以跟踪日志');
+        findButton(menu, label).click(); await tick();
+        dialog.querySelector('input').value = value;
+        dialog.querySelector('form').requestSubmit(); await tick();
+        const [kind, request] = calls.at(-1);
+        assert(kind === action && request.source === base + '/access.log' && request.destination === destination, label + '绑定实际源和目标路径');
+        findButton(dialog, '关闭').click(); await tick();
+      }
+      findButton(rowMenu('nginx'), '删除').click(); await tick();
+      dialog.querySelector('input[type=checkbox]').click();
+      findButton(dialog, '永久删除').click(); await tick();
+      assert(calls.at(-1)[0] === 'remove' && calls.at(-1)[1].roots[0] === base + '/nginx', '确认后删除点击的目录');
+      findButton(dialog, '关闭').click(); await tick();
+    }
     findButton($('files'), '更多 ⋯').click();
     findButton(hostMenu.panel, '按文件大小排序').click();
     assert(production.files.sort === 'size' && production.files.selected.has('error.log'), '更改排序保留选择');
@@ -1042,11 +1080,31 @@
       const rect = production.surface.querySelector('.xterm-screen').getBoundingClientRect();
       production.surface.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, button:2,
         clientX:rect.left + 1, clientY:rect.top + 1, [keyboard.isMac ? 'metaKey' : 'ctrlKey']:true}));
+      await tick();
+      assert(!hostMenu.panel.textContent.includes('清空当前终端显示') && !findButton(hostMenu.panel, '重命名').disabled,
+        '终端路径菜单提供对象操作并排除清屏');
       findButton(hostMenu.panel, '跟踪日志（tail -f）').click(); await tick();
       assert(active.kind === 'command' && active.sessionId === production.id && previewCalls.some(([type, value]) =>
         type === 'command-start' && value.id === active.id && value.request.action === 'follow' && value.request.argument === '/log.json') &&
         inputCount() === before, '修饰键右键文件在所属 SSH 会话新开跟踪标签，保留原终端输入');
       await closeTab(active); selectTab(production); await tick();
+      await write(production, '\r\n/folder');
+      const contextAt = (column, row) => production.surface.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles:true, cancelable:true, button:2, clientX:rect.left + (column + .5) * rect.width / production.terminal.cols,
+        clientY:rect.top + (row + .5) * rect.height / production.terminal.rows, [keyboard.isMac ? 'metaKey' : 'ctrlKey']:true}));
+      contextAt(1, 1); await tick();
+      assert(findButton(hostMenu.panel, '跟踪日志（tail -f）').disabled && !findButton(hostMenu.panel, '复制到…').disabled &&
+        !hostMenu.panel.textContent.includes('清空当前终端显示'), '终端目录右键根据远端类型禁用跟踪并允许复制');
+      const originalInspect = api.files.inspect;
+      let finish;
+      api.files.inspect = () => new Promise(resolve => { finish = resolve; });
+      contextAt(1, 0);
+      assert(findButton(hostMenu.panel, '删除').disabled, '识别路径期间禁止修改');
+      contextAt(20, 2);
+      finish({kind:'file',path:'/log.json',downloadable:true}); await tick();
+      assert(hostMenu.panel.querySelectorAll('button').length === 1 && hostMenu.panel.querySelector('[aria-keyshortcuts]'),
+        '空白右键只有清屏，过期查询不会改动新菜单');
+      closeHostMenu(); api.files.inspect = originalInspect;
     }
     const connectCount = previewCalls.filter(([type]) => type === 'connect').length;
     splitGrip.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));

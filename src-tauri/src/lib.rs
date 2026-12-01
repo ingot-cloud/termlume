@@ -782,17 +782,18 @@ async fn dispatch(ws: &Workspace, name: &str, value: Value) -> Result<Value, Str
         #[cfg(desktop)]
         "files:mutation-preview" => {
             let session = ws.connections.connected(id(&value["id"])?)?;
-            return transfer::mutation_preview(&session, parse(value["paths"].clone())?).await;
+            return transfer::mutation_preview(&session, parse(value["paths"].clone())?, value["recursive"] != false).await;
         }
         #[cfg(desktop)]
-        "files:rename" => {
+        "files:rename" | "files:copy" => {
             let session = ws.connections.connected(id(&value["id"])?)?;
             let _mutation = transfer::mutation_guard(ws, &session)?;
-            transfer::rename_remote(
+            transfer::rename_or_copy(
                 &session,
                 string(&value["source"])?,
                 string(&value["destination"])?,
                 parse(value["expected"].clone())?,
+                name == "files:copy",
             )
             .await?;
         }

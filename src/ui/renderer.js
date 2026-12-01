@@ -28,6 +28,7 @@ const removedJobs = new Set();
 const transferFilters = $('transfer-filters').querySelectorAll('button');
 const transferHistoryLimit = 200;
 const recent = new Map();
+const remoteOperationLabels = { rename: '重命名', move: '移动', copy: '复制', delete: '删除' };
 const actionLabels = { custom:'自定义命令', tail: '查看日志末尾', follow: '跟踪日志', journal: '查看服务日志', disk: '查看磁盘' };
 const authLabels = { password: '密码', key: '私钥', agent: 'Agent' };
 const jobLabels = { queued: '等待', paused: '已暂停', verifying: '校验断点', running: '传输中', committing: '提交中', done: '完成', canceled: '已取消', skipped: '已跳过', failed: '失败', unverified: '待确认' };
@@ -5460,24 +5461,75 @@ function clearTerminalDisplay(tab) {
 function openTerminalMenu(tab, event) {
   if (!canClearTerminal(tab) || vaultStatus.locked || dialog.open || fileEditor.open) return;
   event.preventDefault();
-  const selected = tab.terminal.getSelection().trim();
-  const link = keyboard.primary(event) && tab.paths.linkAt(event.clientX, event.clientY);
+  const hit = tab.paths.hitAt(event.clientX, event.clientY);
+  const selected = hit.selected && tab.terminal.getSelection().trim();
   if (active !== tab) selectTab(tab);
-  const actions = [];
-  if (readySession(origin(tab))) {
-    if (link) {
-      const follow = button('跟踪日志（tail -f）', () => openLinkedTerminalPath(tab, link.path, link.text, link.mayProbe, 'follow'));
-      follow.title = link.path || link.text;
-      actions.push(follow);
-    }
-    if (selected && !selected.includes('\n')) actions.push(button('打开远端路径', () => chooseTerminalPath(tab, selected)));
-  }
-  const clear = button('清空当前终端显示', () => clearTerminalDisplay(tab));
-  clear.append(node('kbd', '', keyboard.label('K', true)));
-  clear.setAttribute('aria-keyshortcuts', keyboard.aria('K', true));
-  actions.push(clear);
   closeHostMenu();
-  showActionMenu('终端操作', tab.terminal.textarea, actions, event.clientX, event.clientY);
+  if (hit.link && (keyboard.primary(event) || (keyboard.isMac && event.ctrlKey) || selected === hit.link.text)) {
+    openRemoteItemMenu(tab, tab.terminal.textarea, event, hit.link);
+  } else if (selected && !selected.includes('\n') && readySession(origin(tab))) {
+    showActionMenu('终端操作', tab.terminal.textarea,
+      [button('打开远端路径', () => chooseTerminalPath(tab, selected))], event.clientX, event.clientY);
+  } else if (hit.blank) {
+    const clear = button('清空当前终端显示', () => clearTerminalDisplay(tab));
+    clear.append(node('kbd', '', keyboard.label('K', true)));
+    clear.setAttribute('aria-keyshortcuts', keyboard.aria('K', true));
+    showActionMenu('终端操作', tab.terminal.textarea, [clear], event.clientX, event.clientY);
+  }
+}
+
+function activeFileTransfer(tab) {
+  return [...jobs.values()].some(job => job.sessionId === tab.id &&
+    ['queued', 'running', 'verifying', 'committing'].includes(job.status));
+}
+
+function remoteMutationButtons(tab, getEntries) {
+  return Object.entries(remoteOperationLabels).map(([operation, verb]) => {
+    const label = operation === 'move' || operation === 'copy' ? verb + '到…' : verb;
+    return { operation, control: button(label, () => mutateRemote(tab, operation, getEntries()), operation === 'delete' ? 'danger' : '') };
+  });
+}
+
+function openRemoteItemMenu(source, anchor, event, target) {
+  const tab = origin(source);
+  const attempt = tab?.attempts;
+  let item;
+  let needsPath = false;
+  const current = () => active === source && readySession(tab, attempt);
+  const open = button('打开远端路径', () => current() && (needsPath
+    ? chooseTerminalPath(source, target.text, '')
+    : openTerminalPath(source, item.path)));
+  const follow = button('跟踪日志（tail -f）', () => current() && openTerminalPath(source, item.path, undefined, 'follow'));
+  const operations = remoteMutationButtons(tab, () => current() ? [item] : []);
+  const actions = [open, follow, ...operations.map(({ control }) => control)];
+  function update() {
+    const known = current() && (item?.kind === 'file' || item?.kind === 'directory');
+    const mutable = known && item.path !== '/' && item.downloadable !== false && api.files.mutations && !activeFileTransfer(tab);
+    open.disabled = !known && !needsPath;
+    follow.disabled = !known || item.kind !== 'file';
+    operations.forEach(({ control }) => { control.disabled = !mutable; });
+  }
+  item = target.kind ? target : undefined;
+  update();
+  closeHostMenu();
+  showActionMenu(target.path || target.text, anchor, actions, event.clientX, event.clientY);
+  if (!item && current()) void inspect();
+
+  async function inspect() {
+    const menu = hostMenu;
+    try {
+      const directory = !target.path && target.mayProbe && source === tab ? await currentTerminalDirectory(tab) : undefined;
+      if (!current() || hostMenu !== menu) return;
+      const path = target.path || terminalPaths.resolve(target.text, directory);
+      if (path) item = await api.files.inspect({ id: tab.id, path });
+      else needsPath = true;
+      if (!current() || hostMenu !== menu) return;
+      update();
+      if (document.activeElement === menu.panel) menu.panel.querySelector('button:not(:disabled)')?.focus();
+    } catch (error) {
+      if (current() && hostMenu === menu) status(`无法识别远端路径 ${target.path || target.text} · ${message(error)}`);
+    }
+  }
 }
 
 function renderTerminalBottom() {
@@ -5517,7 +5569,7 @@ async function chooseTerminalPath(source = active, selected, knownDirectory, act
   const value = input(selected ? terminalPaths.resolve(selected, directory) || selected : directory);
   value.placeholder = '/var/log/app.log';
   const fields = [field('路径', value),
-    node('p', 'muted', `按住 ${keyboard.modifier} 单击可打开路径，按住 ${keyboard.modifier} 右键单击文件可跟踪日志。`)];
+    node('p', 'muted', `按住 ${keyboard.modifier} 单击可打开路径，按住 ${keyboard.modifier} 右键单击文件或目录可查看可用操作。`)];
   if (source.kind === 'shell') {
     const report = String.raw`termlume_report_dir() { if [[ $PWD != *[[:cntrl:]]* ]]; then printf '\033]1337;CurrentDir=%s\007' "$PWD"; fi; }`;
     const bash = report + String.raw`; PROMPT_COMMAND+=(termlume_report_dir); PS1+='\[\e]133;B\a\]'`;
@@ -6370,8 +6422,7 @@ function renderFiles() {
     const path = logPath();
     if (path) openRemoteFile(tab, path, selectedActions);
   });
-  const rename = button('重命名', () => mutateRemote(tab, false, selection()), 'outlined');
-  const remove = button('删除', () => mutateRemote(tab, true, selection()), 'outlined danger');
+  const selectedMutations = remoteMutationButtons(tab, () => selection().map(entry => ({ ...entry, path: pathOf(tab, entry.name) })));
   const filter = input(files.query || '', 'search');
   filter.placeholder = '筛选当前目录';
   filter.setAttribute('aria-label', '筛选当前目录文件名');
@@ -6396,14 +6447,16 @@ function renderFiles() {
   const nameHeading = node('span', '', '名称');
   const selectedActions = menuButton('所选项 ⋯', [...(api.files.readText ? [openSelected] : []), download,
     ...(api.files.quickDownloads ? [button('下载到其他位置…', () => downloadSelected(true))] : []), follow, tail, ...(api.editors ? [edit] : []),
-    ...(api.files.mutations ? [rename, remove] : []), clear]);
+    ...(api.files.mutations ? selectedMutations.map(({ control }) => control) : []), clear]);
   const updateSelection = () => {
     const count = selection().length;
     selectedActions.hidden = count === 0;
     nameHeading.hidden = count !== 0;
     edit.disabled=!logPath();
     openSelected.disabled = !logPath();
-    rename.disabled=count!==1;remove.disabled=count===0;
+    selectedMutations.forEach(({ operation, control }) => {
+      control.disabled = activeFileTransfer(tab) || (operation === 'delete' ? !count : count !== 1);
+    });
     follow.disabled = tail.disabled = !logPath();
     selectedCount.textContent = count ? `已选 ${count} 项` : '';
     selectedCount.hidden = count === 0;
@@ -6427,6 +6480,11 @@ function renderFiles() {
     for (const { name, kind, size } of entries) {
       const row = node('div', 'file-row');
       row.classList.toggle('selected', files.selected.has(name));
+      const target = { name, kind, path: pathOf(tab, name) };
+      row.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        openRemoteItemMenu(active, row.querySelector('.file-entry') || row, event, target);
+      });
       if (selectable(kind)) {
         const checkbox = input('', 'checkbox');
         checkbox.checked = files.selected.has(name);
@@ -6526,27 +6584,65 @@ async function manageEditorTasks() {
 
 async function showMutationResults(tab){const result=tab.files.lastMutation||[];await prompt('远端操作结果',[node('p','',`${tab.host.name} · ${result.filter(r=>r.status==='done').length}/${result.length} 项完成`),node('pre','operation-results',result.map(r=>`${r.status==='done'?'完成':'失败'} ${r.path}${r.message?' · '+r.message:''}`).join('\n'))],'关闭',()=>true);}
 
-async function mutateRemote(tab, deleting, entries) {
-  const attempt=tab.attempts;
-  if([...jobs.values()].some(j=>j.sessionId===tab.id&&['queued','running','verifying','committing'].includes(j.status))) throw new Error('请先完成或取消此会话的传输，再修改远端文件。');
-  const paths=entries.map(entry=>pathOf(tab,entry.name));
-  const preview=await api.files.mutationPreview({id:tab.id,paths});
-  if(!readySession(tab,attempt)) return;
-  const name=input(entries[0]?.name);
-  const check=input('','checkbox');check.required=true;
-  const fields=[node('p','',`${tab.host.name} · ${endpoint(tab.host)}`),node('pre','operation-results',preview.roots.join('\n')),
-    ...(deleting?[node('p','muted',`包含 ${preview.count} 个对象；目录会递归删除，不跟随符号链接。操作不能撤销，失败时可能只完成一部分。`),node('label','checkbox-row',check,'确认永久删除以上范围')]:[field('新名称',name),node('p','muted','在同一目录中重命名，不覆盖已有项目。')])];
-  const result=await prompt(deleting?'删除远端项目':'重命名远端项目',fields,deleting?'永久删除':'重命名',async()=>{
-    if(!readySession(tab,attempt)) throw new Error('SSH 会话已变化，请重新选择。');
-    if(deleting) return api.files.remove({id:tab.id,roots:preview.roots,expected:preview.nodes});
-    if(!name.value||/[\/\x00-\x1f]/.test(name.value)||['.','..'].includes(name.value)) throw new Error('请输入有效的新名称。');
-    await api.files.rename({id:tab.id,source:preview.roots[0],destination:pathOf(tab,name.value),expected:preview.nodes.find(n=>n.path===preview.roots[0])});
-    return [{path:paths[0],status:'done',message:`已重命名为 ${name.value}`}];
-  });
-  if(result) {
-    tab.files.lastMutation=result;tab.files.selected.clear();await loadFiles(tab,tab.files.directory);
-    await showMutationResults(tab);
+async function mutateRemote(tab, operation, entries) {
+  const attempt = tab.attempts;
+  const sourceTab = active;
+  const current = () => active === sourceTab && origin() === tab && readySession(tab, attempt);
+  if (!current() || !entries.length) return;
+  if (activeFileTransfer(tab)) throw new Error('请先完成或取消此会话的传输，再修改远端文件。');
+  const deleting = operation === 'delete';
+  const renaming = operation === 'rename';
+  const copying = operation === 'copy';
+  const preview = await api.files.mutationPreview({ id: tab.id, paths: entries.map(entry => entry.path), recursive: deleting });
+  if (!current() || dialog.open || fileEditor.open) return;
+  const source = preview.roots[0];
+  const expected = preview.nodes.find(node => node.path === source);
+  const name = source.slice(source.lastIndexOf('/') + 1);
+  const parent = source.slice(0, source.lastIndexOf('/')) || '/';
+  const fields = [node('p', '', `${tab.host.name} · ${endpoint(tab.host)}`), node('pre', 'operation-results', preview.roots.join('\n'))];
+  const value = input(renaming ? name : '');
+  const confirmation = input('', 'checkbox');
+  if (deleting) {
+    confirmation.required = true;
+    fields.push(node('p', 'muted', `将永久删除 ${preview.count} 个对象，包含所选目录中的内容。此操作无法撤销。`),
+      node('label', 'checkbox-row', confirmation, '确认永久删除以上范围'));
+  } else {
+    if (entries.length !== 1 || expected.directory !== (entries[0].kind === 'directory')) throw new Error('远端项目已变化，请重新选择。');
+    value.required = true;
+    value.placeholder = renaming ? name : '/远端/目标目录';
+    fields.push(field(renaming ? '新名称' : '目标目录', value),
+      node('p', 'muted', renaming ? '保存在原目录，同名项目会保留。' : `目标目录须已存在，将保留名称「${name}」。同名时会停止操作。`));
   }
+  const verb = remoteOperationLabels[operation];
+  const result = await prompt(`${verb}远端项目`, fields, deleting ? '永久删除' : verb, async () => {
+    if (!current()) throw new Error('SSH 会话已变化，请重新选择。');
+    if (deleting) {
+      if (!confirmation.checked) throw new Error('请先确认删除范围。');
+      return api.files.remove({ id: tab.id, roots: preview.roots, expected: preview.nodes });
+    }
+    if (renaming && (!value.value || /[\/\p{Cc}]/u.test(value.value) || ['.', '..'].includes(value.value))) throw new Error('请输入有效的新名称。');
+    const directory = renaming ? parent : terminalPaths.resolve(value.value, parent);
+    if (!directory) throw new Error('请输入有效的远端目标目录。');
+    const destination = `${address(directory)}/${renaming ? value.value : name}`;
+    await api.files[copying ? 'copy' : 'rename']({ id: tab.id, source, destination, expected });
+    return [{ path: source, status: 'done', message: `已${verb}到 ${destination}`, destination }];
+  });
+  if (!result || !current()) return;
+  tab.files.lastMutation = result;
+  let directory = tab.files.directory;
+  if (directory) {
+    for (const entry of entries) {
+      if (entry.path.slice(0, entry.path.lastIndexOf('/')) === address(directory) && !copying)
+        tab.files.selected.delete(entry.path.slice(entry.path.lastIndexOf('/') + 1));
+    }
+    if (!copying) {
+      const root = preview.roots.find(path => directory === path || directory.startsWith(path + '/'));
+      const changed = root && result.find(entry => entry.path === root && entry.status === 'done');
+      if (changed) directory = changed.destination ? changed.destination + directory.slice(root.length) : root.slice(0, root.lastIndexOf('/')) || '/';
+    }
+    await loadFiles(tab, directory);
+  }
+  if (current() && !dialog.open && !fileEditor.open) await showMutationResults(tab);
 }
 
 async function createRemoteItem(tab, folder) {
