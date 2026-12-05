@@ -15,6 +15,7 @@ Termlume is a desktop SSH workspace for macOS and Windows. Manage hosts, work in
 
 https://github.com/user-attachments/assets/7d1508ec-2bad-4319-ac6d-3c3f4bbb2834
 
+- [Name and pronunciation](#name-and-pronunciation)
 - [Features](#features)
 - [Workspace pages](#workspace-pages)
 - [Install and get started](#install-and-get-started)
@@ -23,6 +24,14 @@ https://github.com/user-attachments/assets/7d1508ec-2bad-4319-ac6d-3c3f4bbb2834
 - [Run from source](#run-from-source)
 - [Development and documentation](#development-and-documentation)
 - [License](#license)
+
+## Name and pronunciation
+
+We coined **Termlume** by combining *term*, short for *terminal*, with *lume* to evoke a soft glow. The idea is a little light in the terminal, guiding the way to a remote host.
+
+That image inspired the proposed Chinese name **栈光** (*Zhàn Guāng*). It also appears in the logo, where a point of light floats in an open doorway.
+
+Say **TERM-loom**, with the stress on the first syllable. The second syllable sounds like the English word *loom*.
 
 ## Features
 
