@@ -958,6 +958,15 @@ function showAppUpdateNotice() {
     .catch(error => status(message(error)));
 }
 
+function appAboutCard() {
+  const mark = $('library-button').querySelector('.brand-mark').cloneNode(true);
+  return node('section', 'security-card about-card',
+    node('div', 'security-heading', mark, node('h2', '', 'Termlume')),
+    node('p', '', '读作 ', node('strong', '', 'TERM-loom'), '，重音在第一个音节，中文近似「特姆·卢姆」。后半部分与英文单词 loom 同音。'),
+    node('p', '', 'Term 取自 Terminal（终端），Lume 取「微光」之意。合起来，Termlume 就是终端里的一点微光，照亮通往远端主机的路。'),
+    node('p', 'muted', '最初提议的中文名「栈光」也源于这个寓意。「光门」标志用敞开的门框和浮起的光点，表达连接与微光。'));
+}
+
 function renderAppUpdates() {
   if (settingsRun?.section !== 'updates' || !appUpdateState || vaultStatus.locked) return;
   const page = $('settings-page');
@@ -975,7 +984,7 @@ function renderAppUpdates() {
   if (page.querySelector('.update-card') && page.dataset.updateKey === renderKey) { updateProgress(); return; }
   page.dataset.updateKey = renderKey;
   page.setAttribute('aria-label', '关于与更新');
-  const title = node('div', 'security-heading', settingsIcon('settings'), node('h2', '', 'Termlume'));
+  const title = node('div', 'security-heading', settingsIcon('settings'), node('h2', '', '版本更新'));
   const current = node('p', 'muted', `当前版本 v${state.currentVersion}`);
   const info = node('p', 'update-status', state.message);
   info.setAttribute('role', state.phase === 'error' ? 'alert' : 'status');
@@ -1017,7 +1026,7 @@ function renderAppUpdates() {
   if (state.canDownload && !busy && state.phase !== 'ready') controls.append(button('下载更新', act('download'), 'primary'));
   if (state.phase === 'ready') controls.append(button('重启并安装', act('install'), 'primary'));
   if (state.phase === 'installing') controls.append(node('span', 'muted', '正在安装…'));
-  const form = node('div', 'settings-form', node('div', 'settings-fields', card), node('div', 'settings-form-actions', controls));
+  const form = node('div', 'settings-form', node('div', 'settings-fields', appAboutCard(), card), node('div', 'settings-form-actions', controls));
   const previous = page.querySelector('.settings-fields');
   const scroll = previous?.scrollTop || 0;
   const focused = previous?.contains(document.activeElement) && document.activeElement.type === 'checkbox';

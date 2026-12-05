@@ -769,6 +769,7 @@ dialog .actions button { flex: 0 1 auto; min-height: var(--control-height); whit
 .security-card h3 { font-size: 13px; }
 .update-notes { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--muted); }
 .update-progress { width: 100%; accent-color: var(--accent); }
+.about-card p { line-height: 1.65; }
 .update-card .dialog-error:empty { display: none; }
 .security-heading { display: flex; align-items: center; gap: 9px; }
 .security-heading .settings-icon { width: 30px; height: 30px; }

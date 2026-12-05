@@ -1501,6 +1501,12 @@ async function main() {
       await js("previewUpdateState={...previewUpdateState,phase:'idle',canDownload:false,revision:previewUpdateState.revision+1};openSettings('updates')");
       await wait("document.querySelector('#settings-page .update-card')");
       await tick(); await overflow(); await settingsAlignment('updates');
+      assert(await js(`(() => {
+        const about = document.querySelector('#settings-page .about-card');
+        return about?.querySelector('.brand-mark') && about.scrollWidth <= about.clientWidth &&
+          ['Terminal', 'Lume', '微光', '栈光', '光门', 'TERM-loom', '特姆·卢姆'].every(text => about.innerText.includes(text));
+      })()`), 'About must show the name, meaning and pronunciation without horizontal overflow');
+      await shot(`about-${theme}-${width}.png`);
       await js("[...$('settings-page').querySelectorAll('button')].find(b=>b.textContent==='检查更新').click()");
       await wait("$('settings-page').textContent.includes('当前已是最新版本')");
       await js("previewListener({type:'update',state:{currentVersion:'0.2.2',phase:'available',version:'0.2.3',notes:'更新说明\\n'.repeat(80)+'<script>unsafe</script>',message:'发现新版本，可以下载更新。',downloaded:0,total:100,canDownload:true}})");
