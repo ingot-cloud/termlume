@@ -10,6 +10,8 @@ const assets = {
   'host-tree.js':'src/ui/host-tree.js',
   'command-library.js':'src/ui/command-library.js',
   'server-info.js': 'src/ui/server-info.js',
+  'docker-containers.js': 'src/ui/docker-containers.js',
+  'docker-terminal.js': 'src/ui/docker-terminal.js',
   'renderer.js': 'src/ui/renderer.js',
   'dropdown.js': 'src/ui/dropdown.js',
   'overlays.js': 'src/ui/overlays.js',

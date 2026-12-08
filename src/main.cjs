@@ -254,6 +254,8 @@ const resources = new Map([
   ['/host-tree.js',[path.join(rendererDir,'host-tree.js'),'text/javascript']],
   ['/command-library.js',[path.join(rendererDir,'command-library.js'),'text/javascript']],
   ['/server-info.js', [path.join(rendererDir, 'server-info.js'), 'text/javascript']],
+  ['/docker-containers.js', [path.join(rendererDir, 'docker-containers.js'), 'text/javascript']],
+  ['/docker-terminal.js', [path.join(rendererDir, 'docker-terminal.js'), 'text/javascript']],
   ['/renderer.js', [path.join(rendererDir, 'renderer.js'), 'text/javascript']],
   ['/dropdown.js', [path.join(rendererDir, 'dropdown.js'), 'text/javascript']],
   ['/overlays.js', [path.join(rendererDir, 'overlays.js'), 'text/javascript']],
@@ -789,6 +791,13 @@ function registerHandlers() {
   listen('ssh:ack', (id) => ssh.acknowledge(id));
   handle('ssh:directory', (id) => ssh.directory(id));
   handle('ssh:server-info', (id) => ssh.serverInfo(id));
+  handle('ssh:docker-containers', (request) => ssh.dockerContainers(request));
+  handle('docker:copy-name', (name) => {
+    if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(name)) {
+      throw new Error('容器名称无效。');
+    }
+    clipboard.writeText(name);
+  });
 
   handle('commands:preview', commandFor);
   handle('commands:start', ({ id, sessionId, request }) => ssh.command(checkId(id), sessionId, request));

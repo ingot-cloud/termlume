@@ -329,6 +329,48 @@ class WorkspaceSSH {
     });
   }
 
+  async dockerContainers({ id, sudo, password }) {
+    if (password != null && (sudo !== true || typeof password !== 'string' ||
+        !password || Buffer.byteLength(password) > 4096 || /[\0\r\n]/.test(password))) {
+      throw new Error('sudo 密码格式无效。');
+    }
+    const { client } = this.connected(id);
+    const script = await readFile(join(__dirname, 'docker-containers.sh'), 'utf8');
+    const mode = password ? 'password' : sudo === true ? 'sudo' : 'direct';
+    return new Promise((resolve, reject) => {
+      let channel, done = false, size = 0;
+      const output = [], diagnostic = [];
+      const finish = (error, value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        channel?.close();
+        if (error) reject(error); else resolve(value);
+      };
+      const append = (chunks, bytes) => {
+        size += bytes.length;
+        if (size > 2 * 1024 * 1024) finish(new Error('Docker 查询结果超过大小限制。'));
+        else chunks.push(bytes);
+      };
+      const timer = setTimeout(() => finish(new Error('Docker 查询超时，请刷新重试。')), 15000);
+      client.exec(`sh -c '${script.replaceAll("'", "'\\''")}' termlume-docker ${mode}`, (error, stream) => {
+        if (error) { finish(error); return; }
+        if (done) { stream.close(); return; }
+        channel = stream;
+        stream.on('data', bytes => append(output, bytes));
+        stream.stderr.on('data', bytes => append(diagnostic, bytes));
+        stream.on('error', error => finish(error));
+        stream.on('close', exitCode => {
+          if (!Number.isInteger(exitCode)) finish(new Error('Docker 查询中断，请重试。'));
+          else finish(null, { output: Buffer.concat(output).toString('utf8'),
+            diagnostic: Buffer.concat(diagnostic).toString('utf8'), exitCode });
+        });
+        stream.end(password ? `${password}\n` : undefined);
+        password = undefined;
+      });
+    });
+  }
+
   async command(id, sessionId, request) {
     const session = this.connected(sessionId);
     const command = commandFor(request);

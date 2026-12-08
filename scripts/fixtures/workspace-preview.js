@@ -246,6 +246,17 @@ window.termlume = {
   };}
 };
 window.termlume.ssh.serverInfo = async id => { previewCalls.push(['server-info', id]); return previewServerInfo; };
+window.termlume.docker = {
+  async containers({ id, sudo, password }) {
+    previewCalls.push(['docker', { id, sudo, authenticated: password !== undefined }]);
+    const rows = [
+      { id: 'a'.repeat(64), name: 'web-app', image: 'nginx:alpine', state: 'running', status: 'Up 2 hours (healthy)', ports: '8080->80/tcp' },
+      { id: 'b'.repeat(64), name: 'old-worker', image: 'worker:1.0', state: 'exited', status: 'Exited (1) 2 minutes ago', ports: '' }
+    ];
+    return { exitCode: 0, output: `${sudo ? 'sudo:' : 'context:default'}\n${rows.map(row => JSON.stringify(row)).join('\n')}\n` };
+  },
+  async copyName(name) { previewCalls.push(['docker-copy', name]); }
+};
 
 function previewNetworkHistory(now = Date.now()) {
   let history = [];

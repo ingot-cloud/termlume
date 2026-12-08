@@ -51,6 +51,7 @@
       resize: sendTerminal('ssh:resize'), ack: notify('ssh:ack'), directory: (id) => request('ssh:directory', id),
       serverInfo: (id) => request('ssh:server-info', id)
     },
+    docker: bind({ containers: 'ssh:docker-containers', copyName: 'docker:copy-name' }),
     editors:bind({list:'editors:list',open:'editors:open',prepare:'editors:prepare',close:'editors:close'}),
     forwards: bind({ list: 'forwards:list', save: 'forwards:save', remove: 'forwards:delete', start: 'forwards:start', stop: 'forwards:stop' }),
     commands: bind({ preview: 'commands:preview', start: 'commands:start', stop: 'commands:stop', close: 'commands:close' }),

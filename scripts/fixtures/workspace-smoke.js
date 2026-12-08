@@ -210,6 +210,60 @@
         '收起面板后 CPU、内存、网络和磁盘均不再采集或追加曲线数据');
     }
     assert(getComputedStyle($('sidebar')).display === 'none' && !$('sidebar-sessions') && !$('sidebar-group-list'), '会话独占内容区域，移除重复会话与分组导航');
+    const dockerButton = () => $('session-actions').querySelector('[aria-controls="docker-containers"]');
+    const dockerPanel = $('docker-containers');
+    dockerButton().click(); await tick();
+    assert(!dockerPanel.hidden && infoButton().nextElementSibling === dockerButton() &&
+      $('docker-running').getAttribute('aria-pressed') === 'true' && dockerPanel.querySelectorAll('.docker-card').length === 1 &&
+      dockerPanel.textContent.includes('web-app') && dockerPanel.querySelectorAll('.docker-status-success').length === 2,
+      'Docker 放在服务器信息旁，默认显示运行中容器及健康状态');
+    $('docker-all').click();
+    assert(dockerPanel.querySelectorAll('.docker-card').length === 2 && dockerPanel.textContent.includes('已退出') &&
+      dockerPanel.scrollWidth <= dockerPanel.clientWidth + 1,
+      'Docker 可切换全部，显示退出状态，且适应窗口宽度');
+    assert($('docker-running').textContent === '运行中 1' && $('docker-all').textContent === '全部 2',
+      'Docker 状态筛选显示运行中与全部容器数量');
+    const dockerSearch = $('docker-search');
+    dockerSearch.value = 'WORKER:1.0';
+    dockerSearch.dispatchEvent(new Event('input'));
+    assert(dockerPanel.querySelectorAll('.docker-card').length === 1 && dockerPanel.textContent.includes('old-worker'),
+      'Docker 支持按镜像搜索');
+    $('docker-running').click();
+    assert(dockerPanel.querySelectorAll('.docker-card').length === 0 && dockerPanel.textContent.includes('没有匹配的容器'),
+      'Docker 搜索与运行中筛选同时生效');
+    dockerSearch.value = 'WEB-APP';
+    dockerSearch.dispatchEvent(new Event('input'));
+    assert(dockerPanel.querySelectorAll('.docker-card').length === 1 && dockerPanel.textContent.includes('web-app'),
+      'Docker 支持按容器名搜索且忽略大小写');
+    dockerSearch.value = '';
+    dockerSearch.dispatchEvent(new Event('input'));
+    $('docker-all').click();
+    findButton(dockerPanel, '复制容器名 web-app').click(); await tick();
+    assert(previewCalls.at(-1).join() === 'docker-copy,web-app', 'Docker 复制对应容器名称');
+    findButton(dockerPanel, '填入 web-app 的日志命令').click(); await tick();
+    assert(previewCalls.some(([type, value]) => type === 'input' && value.id === production.id &&
+      value.data === `docker --context 'default' logs --tail 100 ${'a'.repeat(64)}`),
+      'Docker 日志命令填入当前 SSH 终端，无回车');
+    const fetchDocker = api.docker.containers;
+    api.docker.containers = async request => request.password ? fetchDocker(request) : {
+      exitCode: 1, diagnostic: request.sudo ? 'sudo: a password is required' : 'permission denied'
+    };
+    $('docker-refresh').click(); await tick();
+    findButton(dockerPanel, '用 sudo 查询').click(); await tick();
+    findButton(dockerPanel, '输入 sudo 密码').click(); await tick();
+    dialog.querySelector('input[type="password"]').value = 'fixture';
+    findButton(dialog, '查询容器').click(); await tick();
+    assert(dockerPanel.textContent.includes('sudo · 远端 Docker 配置') &&
+      dockerPanel.querySelectorAll('.docker-card').length === 2,
+      'Docker 刷新、sudo 权限提示和一次性密码查询成功');
+    findButton(dockerPanel, '填入 web-app 的日志命令').click(); await tick();
+    assert(previewCalls.some(([type, value]) => type === 'input' && value.id === production.id &&
+      value.data === `sudo docker logs --tail 100 ${'a'.repeat(64)}`),
+      'sudo 查询结果生成 sudo 日志命令');
+    api.docker.containers = fetchDocker;
+    infoButton().click(); await tick();
+    assert(dockerPanel.hidden && !$('server-info').hidden, 'Docker 与服务器信息共用面板空间');
+    findButton($('server-info'), '×').click(); await tick();
     await openHost(previewHosts[1]); await tick();
     const staging = active;
     await openHost(previewHosts[0]);

@@ -76,6 +76,9 @@ let forwardPanelOpen = false;
 let filesOpen = false;
 let serverInfoOpen = false;
 let serverInfoRefresh;
+let dockerOpen = false;
+let dockerShowAll = false;
+let dockerQuery = '';
 let vaultStatus = {};
 let touchIdAvailable = false;
 let draggedFileCount = 0;
@@ -568,6 +571,8 @@ function applyVaultState(state) {
   $('library-button').disabled = Boolean(state.locked);
   if (state.locked) {
     serverInfoOpen = false;
+    dockerOpen = false;
+    renderDockerPanel();
     stopServerInfoRefresh();
     $('server-info').replaceChildren();
     $('server-info').hidden = $('server-info').inert = true;
@@ -576,6 +581,7 @@ function applyVaultState(state) {
       tab.cancelCredential?.();
       tab.pendingTransfer = undefined;
       tab.serverInfo = tab.networkHistory = tab.resourceHistory = tab.diskHistory = undefined;
+      tab.dockerContainers = undefined;
       tab.serverHistoryPaused = true;
     }
     cancelTabDrag();
@@ -1791,6 +1797,7 @@ function applyTerminalPreferences(tab) {
   const theme = terminalThemeFor(tab.host);
   tab.view.style.setProperty('--terminal-background', theme.background);
   tab.terminal.options.theme = theme;
+  tab.dockerHighlight?.update();
 }
 function applyPreferences(fonts = false) {
   document.documentElement.dataset.theme=uiPreferences.theme==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):uiPreferences.theme;
@@ -3996,6 +4003,7 @@ function attachTerminal(tab) {
   const rendering = createTerminalRendering(terminal, () => {
     if (surface.clientWidth && surface.clientHeight) fit.fit();
   });
+  const dockerHighlight = window.dockerTerminal.observe(terminal);
   const paths = terminalPaths.observe(terminal, (path, text, mayProbe) => {
     void openLinkedTerminalPath(tab, path, text, mayProbe).catch((error) => status(message(error)));
   }, () => {}, () => tab.kind === 'shell' && tab.status === 'ready');
@@ -4026,7 +4034,7 @@ function attachTerminal(tab) {
   const resizeObserver = new ResizeObserver(() => { if (surface.clientHeight) void rendering.fit(); });
   resizeObserver.observe(surface);
   tab.resizeObserver = resizeObserver;
-  Object.assign(tab, { view, surface, terminal, rendering, search, paths });
+  Object.assign(tab, { view, surface, terminal, rendering, search, paths, dockerHighlight });
   if (tab.kind === 'shell') {
     tab.paneLabel = summaryText('span', tabTitle(tab));
     tab.paneLabel.classList.add('split-pane-title');
@@ -4109,6 +4117,8 @@ function selectTab(tab, view = tab?.kind === 'new' ? 'new-tab' : tab ? 'session'
   if (filesOpen) ensureFiles(origin());
   renderServerInfo();
   if (serverInfoOpen) void loadServerInfo(origin(), true);
+  renderDockerPanel();
+  if (dockerOpen && origin() && workspace.dataset.view === 'session') void loadDockerContainers(origin());
   if (tab?.kind === 'new') {
     $('quick-connect-search').value = tab.query;
     renderQuickConnect(tab);
@@ -4573,6 +4583,13 @@ function renderContext() {
     info.setAttribute('aria-controls', 'server-info');
     controls.append(info);
   }
+  if (api.docker) {
+    const docker = button('Docker', toggleDockerPanel);
+    docker.disabled = !readySession(session);
+    docker.setAttribute('aria-expanded', String(dockerOpen && Boolean(session)));
+    docker.setAttribute('aria-controls', 'docker-containers');
+    controls.append(docker);
+  }
   const fileButton = button('文件', toggleFiles);
   fileButton.setAttribute('aria-expanded', String(filesOpen && Boolean(session)));
   fileButton.setAttribute('aria-controls', 'files');
@@ -4831,6 +4848,7 @@ function removeTab(tab) {
   for (const acknowledge of tab.pendingAcks?.values() || []) acknowledge();
   tab.resizeObserver?.disconnect();
   tab.rendering?.dispose();
+  tab.dockerHighlight?.dispose();
   tab.terminal?.dispose();
   tab.view?.remove();
   if (active === tab) selectTab(partner || tabs.get(tab.sessionId) || [...tabs.values()].sort((a, b) => b.used - a.used)[0]);
@@ -4842,6 +4860,7 @@ function removeTab(tab) {
       renderContext();
       renderFiles();
       renderServerInfo();
+      renderDockerPanel();
     }
   }
 }
@@ -4850,6 +4869,7 @@ function updateSession(tab, next, detail = '') {
   tab.status = next;
   if (next !== 'ready') {
     tab.serverInfo = tab.networkHistory = tab.resourceHistory = tab.diskHistory = undefined;
+    tab.dockerContainers = undefined;
     tab.serverHistoryPaused = true;
   }
   if(next==='closed')recordingSessions.delete(tab.id);
@@ -4889,6 +4909,8 @@ function updateSession(tab, next, detail = '') {
   if (origin() === tab) {
     renderServerInfo();
     if (next === 'ready' && serverInfoOpen) void loadServerInfo(tab);
+    renderDockerPanel();
+    if (next === 'ready' && dockerOpen) void loadDockerContainers(tab);
   }
   refreshTransferActions(tab.id);
   renderTabs();
@@ -5118,8 +5140,9 @@ async function openCommandOutput(session, request, preview) {
 
 function toggleFiles() {
   filesOpen = !filesOpen;
-  if (filesOpen) serverInfoOpen = false;
+  if (filesOpen) serverInfoOpen = dockerOpen = false;
   renderServerInfo();
+  renderDockerPanel();
   renderContext();
   renderFiles();
   if (filesOpen) ensureFiles(origin());
@@ -5128,16 +5151,183 @@ function toggleFiles() {
 
 function toggleServerInfo() {
   serverInfoOpen = !serverInfoOpen;
-  if (serverInfoOpen) filesOpen = false;
+  if (serverInfoOpen) filesOpen = dockerOpen = false;
   renderContext();
   renderFiles();
   renderServerInfo();
+  renderDockerPanel();
   if (serverInfoOpen) {
     void loadServerInfo(origin(), true);
     $('server-info').querySelector('button')?.focus({ preventScroll: true });
   } else {
     $('session-actions').querySelector('[aria-controls="server-info"]')?.focus({ preventScroll: true });
   }
+}
+
+function toggleDockerPanel() {
+  dockerOpen = !dockerOpen;
+  if (dockerOpen) {
+    filesOpen = serverInfoOpen = false;
+    dockerShowAll = false;
+    dockerQuery = '';
+  }
+  renderContext();
+  renderFiles();
+  renderServerInfo();
+  renderDockerPanel();
+  if (dockerOpen) {
+    void loadDockerContainers(origin(), { refresh: true });
+    $('docker-running').focus({ preventScroll: true });
+  } else {
+    $('session-actions').querySelector('[aria-controls="docker-containers"]')?.focus({ preventScroll: true });
+  }
+}
+
+async function loadDockerContainers(tab, options = {}) {
+  if (!readySession(tab) || tab.dockerContainers?.loading || (!options.refresh && tab.dockerContainers)) return;
+  const attempt = tab.attempts;
+  const sudo = options.sudo ?? tab.dockerContainers?.sudo ?? false;
+  const state = { sudo, loading: true };
+  tab.dockerContainers = state;
+  if (origin() === tab) renderDockerPanel();
+  try {
+    const result = await api.docker.containers({ id: tab.id, sudo, password: options.password });
+    if (readySession(tab, attempt) && tab.dockerContainers === state) {
+      Object.assign(state, window.dockerContainers.parse(result, sudo, options.password !== undefined));
+      if (state.rows) state.at = new Date();
+    }
+  } catch (error) {
+    state.error = message(error);
+  } finally {
+    state.loading = false;
+    if (origin() === tab && tab.dockerContainers === state) renderDockerPanel();
+  }
+}
+
+async function authorizeDockerQuery(tab) {
+  const attempt = tab.attempts;
+  const secret = input('', 'password');
+  secret.required = true;
+  secret.autocomplete = 'off';
+  secret.maxLength = 4096;
+  const submit = await prompt('验证远端 sudo', [
+    node('p', '', `${tab.host.name} · ${endpoint(tab.host)} · ${tab.host.username}`),
+    node('p', 'muted', '密码仅用于此次远端 Docker 查询。'),
+    field('sudo 密码', secret)
+  ], '查询容器', () => true);
+  const password = secret.value;
+  secret.value = '';
+  if (submit && dockerOpen && origin() === tab && readySession(tab, attempt)) {
+    await loadDockerContainers(tab, { refresh: true, sudo: true, password });
+  }
+}
+
+function renderDockerPanel() {
+  const panel = $('docker-containers');
+  const tab = origin();
+  const open = dockerOpen && Boolean(tab) && !vaultStatus.locked && workspace.dataset.view === 'session' &&
+    (!active.connectionPage || active.connectionPage.hidden);
+  panel.hidden = panel.inert = !open;
+  workspace.dataset.docker = open ? 'open' : 'closed';
+  if (!open) { panel.replaceChildren(); return; }
+  const state = tab.dockerContainers || {};
+  const current = () => dockerOpen && origin() === tab && readySession(tab, attempt) && tab.dockerContainers === state;
+  const attempt = tab.attempts;
+  const switchFilter = (all) => {
+    dockerShowAll = all;
+    renderDockerPanel();
+  };
+  if (!panel.firstChild) {
+    const refresh = button('刷新', () => loadDockerContainers(origin(), { refresh: true }), 'outlined', '刷新 Docker 容器');
+    refresh.id = 'docker-refresh';
+    const close = button('×', toggleDockerPanel, 'file-icon-button', '关闭 Docker 容器');
+    const running = button('运行中', () => switchFilter(false));
+    running.id = 'docker-running';
+    const all = button('全部', () => switchFilter(true));
+    all.id = 'docker-all';
+    const filters = node('div', 'docker-filter-tabs', running, all);
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', '按容器状态筛选');
+    const search = input(dockerQuery, 'search');
+    search.id = 'docker-search';
+    search.setAttribute('aria-label', '搜索容器名或镜像');
+    search.placeholder = '搜索容器名或镜像';
+    search.addEventListener('input', () => {
+      dockerQuery = search.value;
+      renderDockerPanel();
+    });
+    const summary = node('small', 'muted');
+    summary.id = 'docker-host';
+    const body = node('div', 'docker-body');
+    body.id = 'docker-body';
+    panel.append(node('header', 'file-heading', node('div', 'file-heading-title', node('strong', '', 'Docker 容器'), summary), refresh, close),
+      node('div', 'docker-filters', filters, search), body);
+  }
+  const host = $('docker-host');
+  host.textContent = `${tab.host.name} · ${endpoint(tab.host)}`;
+  host.title = host.textContent;
+  $('docker-refresh').disabled = !readySession(tab) || Boolean(state.loading);
+  $('docker-running').setAttribute('aria-pressed', String(!dockerShowAll));
+  $('docker-all').setAttribute('aria-pressed', String(dockerShowAll));
+  const body = $('docker-body');
+  const query = dockerQuery.trim().toLowerCase();
+  const filter = `${dockerShowAll}:${query}`;
+  const scroll = body.dataset.session === tab.id && body.dataset.filter === filter ? body.scrollTop : 0;
+  body.dataset.session = tab.id;
+  body.dataset.filter = filter;
+  const target = state.target;
+  const running = state.rows?.filter(row => row.state === 'running');
+  $('docker-running').textContent = running ? `运行中 ${running.length}` : '运行中';
+  $('docker-all').textContent = state.rows ? `全部 ${state.rows.length}` : '全部';
+  const scoped = (dockerShowAll ? state.rows : running) || [];
+  const rows = query ? scoped.filter(row => `${row.name} ${row.image}`.toLowerCase().includes(query)) : scoped;
+  const summary = node('p', 'muted docker-summary');
+  summary.setAttribute('role', 'status');
+  if (!readySession(tab)) summary.textContent = '连接 SSH 后可查看 Docker 容器。';
+  else if (state.error) summary.textContent = state.error;
+  else if (!state.rows) summary.textContent = state.sudo ? '正在通过 sudo 查询容器…' : '正在查询 Docker 容器…';
+  else {
+    const source = target.kind === 'sudo' ? 'sudo · 远端 Docker 配置'
+      : target.kind === 'host' ? target.value : target.value ? `Context ${target.value}` : 'SSH 查询环境';
+    summary.textContent = `${source} · ${query ? `${rows.length}/${scoped.length}` : rows.length} 个容器 · ${state.at.toLocaleTimeString()}`;
+  }
+  body.replaceChildren(summary);
+  if (state.error && !state.sudo) {
+    body.append(button('用 sudo 查询', () => loadDockerContainers(tab, { refresh: true, sudo: true }), 'outlined'));
+  } else if (state.code === 'password') {
+    body.append(button('输入 sudo 密码', () => authorizeDockerQuery(tab), 'outlined'));
+  } else if (state.code === 'tty') {
+    body.append(button('填入 sudo 查询命令', () => {
+      if (current()) fillTerminalCommand(tab, 'sudo docker ps -a', attempt);
+    }, 'outlined'));
+  }
+  if (state.sudo && state.error) {
+    body.append(button('改用普通查询', () => loadDockerContainers(tab, { refresh: true, sudo: false })));
+  }
+  if (state.rows && !rows.length) {
+    const empty = scoped.length ? '没有匹配的容器。' : dockerShowAll ? '没有 Docker 容器。' : '没有运行中的容器。';
+    body.append(node('p', 'muted', empty));
+  }
+  const badge = ([label, tone]) => node('span', `docker-status docker-status-${tone}`, label);
+  for (const row of rows) {
+    const identity = node('div', 'docker-identity', node('strong', '', row.name), node('small', 'muted', row.image));
+    const states = node('div', 'docker-states', badge(row.stateLabel));
+    if (row.healthLabel) states.append(badge(row.healthLabel));
+    const copy = button('复制容器名', async () => {
+      if (!current()) return;
+      await api.docker.copyName(row.name);
+      if (current()) status(`已复制容器名 · ${row.name}`);
+    }, 'outlined', `复制容器名 ${row.name}`);
+    const logs = button('填入日志命令', () => {
+      if (current()) fillTerminalCommand(tab, window.dockerContainers.logCommand(target, row.id), attempt);
+    }, 'outlined', `填入 ${row.name} 的日志命令`);
+    const card = node('section', 'docker-card', identity, states);
+    if (row.status) card.append(node('small', 'muted', row.status));
+    if (row.ports) card.append(node('small', 'muted', `端口 ${row.ports}`));
+    card.append(node('div', 'docker-card-actions', copy, logs));
+    body.append(card);
+  }
+  body.scrollTop = scroll;
 }
 
 function stopServerInfoRefresh() {
@@ -5638,8 +5828,9 @@ async function openTerminalPath(source, candidate, inspected, action = 'open') {
       focusTerminal(tab);
     } else if (choice === 'browse') {
       filesOpen = true;
-      serverInfoOpen = false;
+      serverInfoOpen = dockerOpen = false;
       renderServerInfo();
+      renderDockerPanel();
       renderContext();
       await loadFiles(tab, path);
     }
@@ -6953,8 +7144,9 @@ async function continueTransferAction(tab) {
       if (active !== tab || !readySession(tab, attempt) || dialog.open || fileEditor.open) return;
       const split = path.lastIndexOf('/');
       filesOpen = true;
-      serverInfoOpen = false;
+      serverInfoOpen = dockerOpen = false;
       renderServerInfo();
+      renderDockerPanel();
       renderContext();
       await loadFiles(tab, path.slice(0, split) || '/', path.slice(split + 1));
       return;
@@ -7379,6 +7571,7 @@ window.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || event.isComposing || dialog.open || fileEditor.open || $('key-dialog').open || sessionSwitcher.open || vaultStatus.locked || hostMenu) return;
   if (event.key === 'Escape' && !$('terminal-find').hidden) { event.preventDefault(); $('close-find').click(); return; }
   if (event.key === 'Escape' && serverInfoOpen && $('server-info').contains(document.activeElement)) { event.preventDefault(); toggleServerInfo(); return; }
+  if (event.key === 'Escape' && dockerOpen && $('docker-containers').contains(document.activeElement)) { event.preventDefault(); toggleDockerPanel(); return; }
   const action = keyboard.action(event);
   if (!action) return;
   if (action === 'clear-terminal') {

@@ -1399,7 +1399,8 @@ async function main() {
   for (const [width, height] of [[1140, 740], [550, 490]]) {
     await run('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     await run('Page.navigate', { url: pathToFileURL(path.join(root, 'dist/ux-review/workspace.html')).href });
-    await wait("document.getElementById('smoke-results')", 400);
+    // The desktop fixture includes two real five-second refresh windows.
+    await wait("document.getElementById('smoke-results')", 900);
     const report = await js("document.getElementById('smoke-results').textContent");
     assert.match(report, /^✓/, report);
     console.log(`${width}×${height}: ${report.split('（')[0]}`);

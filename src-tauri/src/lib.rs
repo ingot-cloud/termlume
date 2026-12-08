@@ -14,6 +14,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod assets;
+mod docker_containers;
 mod forwarding;
 mod git;
 mod git_auto;
@@ -682,6 +683,25 @@ async fn dispatch(ws: &Workspace, name: &str, value: Value) -> Result<Value, Str
         "ssh:server-info" => {
             let session = ws.connections.connected(id(&value)?)?;
             return Ok(json!(server_info::collect(&session).await?));
+        }
+        "ssh:docker-containers" => {
+            let mut request = value;
+            let password = match request.as_object_mut().and_then(|fields| fields.remove("password")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(password)) => Some(Zeroizing::new(password)),
+                _ => return Err("sudo 密码格式无效。".into()),
+            };
+            let session = ws.connections.connected(id(&request["id"])?)?;
+            return Ok(json!(docker_containers::collect(&session, flag(&request, "sudo"), password).await?));
+        }
+        "docker:copy-name" => {
+            let name = string(&value)?.to_owned();
+            if name.is_empty() || name.len() > 255 || !name.as_bytes()[0].is_ascii_alphanumeric()
+                || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+            {
+                return Err("容器名称无效。".into());
+            }
+            blocking(move || keys::copy(&name)).await?;
         }
         #[cfg(desktop)]
         "files:list" => {
