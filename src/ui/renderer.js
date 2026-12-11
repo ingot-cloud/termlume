@@ -20,6 +20,7 @@ const $ = (id) => document.getElementById(id);
 const workspace = $('workspace');
 const dialog = $('dialog');
 const fileEditor = $('file-editor');
+const filesDrop = $('files-drop');
 const pageButtons = $('workspace-nav').querySelectorAll('[data-page]');
 const tabs = new Map();
 const jobs = new Map();
@@ -590,6 +591,7 @@ function applyVaultState(state) {
     forwardRuns.clear(); forwardVersions.clear();recordingSessions.clear();
     historyReady = false;
     $('terminal-drop').hidden = true;
+    filesDrop.hidden = true;
     closeDropdown();
     closeHostMenu();
     for (const pane of [$('key-dialog'), $('session-switcher'), dialog, fileEditor]) if (pane.open) pane.close();
@@ -3536,10 +3538,13 @@ function showActionMenu(label, anchor, actions, x, y) {
     panel.append(action);
   }
   document.body.append(panel);
-  const rect = anchor.getBoundingClientRect();
-  panel.style.left = `${Math.max(8, Math.min(x ?? rect.right - panel.offsetWidth, innerWidth - panel.offsetWidth - 8))}px`;
-  panel.style.top = `${Math.max(8, Math.min(y ?? rect.bottom + 5, innerHeight - panel.offsetHeight - 8))}px`;
-  hostMenu = { panel, anchor };
+  const position = () => {
+    const rect = anchor.getBoundingClientRect();
+    panel.style.left = `${Math.max(8, Math.min(x ?? rect.right - panel.offsetWidth, innerWidth - panel.offsetWidth - 8))}px`;
+    panel.style.top = `${Math.max(8, Math.min(y ?? rect.bottom + 5, innerHeight - panel.offsetHeight - 8))}px`;
+  };
+  position();
+  hostMenu = { panel, anchor, position };
   anchor.setAttribute('aria-expanded', 'true');
   panel.tabIndex = -1;
   (panel.querySelector('button:not(:disabled)') || panel).focus();
@@ -5668,7 +5673,7 @@ function openTerminalMenu(tab, event) {
     openRemoteItemMenu(tab, tab.terminal.textarea, event, hit.link);
   } else if (selected && !selected.includes('\n') && readySession(origin(tab))) {
     showActionMenu('终端操作', tab.terminal.textarea,
-      [button('打开远端路径', () => chooseTerminalPath(tab, selected))], event.clientX, event.clientY);
+      [button('打开', () => chooseTerminalPath(tab, selected))], event.clientX, event.clientY);
   } else if (hit.blank) {
     const clear = button('清空当前终端显示', () => clearTerminalDisplay(tab));
     clear.append(node('kbd', '', keyboard.label('K', true)));
@@ -5695,16 +5700,21 @@ function openRemoteItemMenu(source, anchor, event, target) {
   let item;
   let needsPath = false;
   const current = () => active === source && readySession(tab, attempt);
-  const open = button('打开远端路径', () => current() && (needsPath
+  const open = button('打开', () => current() && (needsPath
     ? chooseTerminalPath(source, target.text, '')
     : openTerminalPath(source, item.path)));
+  const download = button('下载', () => current() && downloadRemotePath(tab, attempt, item.path));
+  const browse = button('文件区打开', () => current() && browseRemoteDirectory(tab, item.path));
   const follow = button('跟踪日志（tail -f）', () => current() && openTerminalPath(source, item.path, undefined, 'follow'));
   const operations = remoteMutationButtons(tab, () => current() ? [item] : []);
-  const actions = [open, follow, ...operations.map(({ control }) => control)];
+  const actions = [open, download, browse, follow, ...operations.map(({ control }) => control)];
   function update() {
     const known = current() && (item?.kind === 'file' || item?.kind === 'directory');
+    const directory = known && item.kind === 'directory';
     const mutable = known && item.path !== '/' && item.downloadable !== false && api.files.mutations && !activeFileTransfer(tab);
     open.disabled = !known && !needsPath;
+    download.hidden = browse.hidden = browse.disabled = !directory;
+    download.disabled = !directory || item.path === '/' || item.downloadable === false || !api.files.directoryDownloads;
     follow.disabled = !known || item.kind !== 'file';
     operations.forEach(({ control }) => { control.disabled = !mutable; });
   }
@@ -5724,6 +5734,7 @@ function openRemoteItemMenu(source, anchor, event, target) {
       else needsPath = true;
       if (!current() || hostMenu !== menu) return;
       update();
+      menu.position();
       if (document.activeElement === menu.panel) menu.panel.querySelector('button:not(:disabled)')?.focus();
     } catch (error) {
       if (current() && hostMenu === menu) status(`无法识别远端路径 ${target.path || target.text} · ${message(error)}`);
@@ -5791,7 +5802,7 @@ async function openTerminalPath(source, candidate, inspected, action = 'open') {
   const tab = origin(source);
   if (active !== source || !readySession(tab) || dialog.open || fileEditor.open) return;
   const attempt = tab.attempts;
-  const { path, kind, downloadable } = inspected || await api.files.inspect({ id: tab.id, path: candidate });
+  const { path, kind } = inspected || await api.files.inspect({ id: tab.id, path: candidate });
   if (active !== source || !readySession(tab, attempt) || dialog.open || fileEditor.open) return;
 
   if (action === 'follow') {
@@ -5804,62 +5815,55 @@ async function openTerminalPath(source, candidate, inspected, action = 'open') {
     return;
   }
 
-  const detail = node('p', '', endpoint(tab.host), ' · ', node('code', '', path));
-  const downloadPath = () => downloadRemotePath(tab, attempt, path);
   if (kind === 'file') {
     if (api.files.readText) openRemoteFile(tab, path);
-    else if (await prompt('远端文件', [detail], '下载', () => true, [], { focusHeading: true, cancelLast: true })) await downloadPath();
-  } else if (kind === 'directory') {
-    const enter = node('button', 'outlined', '进入');
-    const download = node('button', 'outlined', '下载');
-    enter.type = download.type = 'submit';
-    enter.value = 'enter';
-    download.value = 'download';
-    download.disabled = path === '/' || !downloadable || !api.files.directoryDownloads;
-    if (download.disabled) download.title = '当前路径不支持目录下载';
-    const choice = await prompt('远端目录', [detail], '文件区打开', async (action) => {
-      if (action === 'enter') await enterTerminalDirectory(tab, attempt, path);
-      return action || 'browse';
-    }, [enter, download], { focusHeading: true, cancelLast: true });
-    if (!readySession(tab, attempt) || active !== source) return;
-    if (choice === 'download') await downloadPath();
-    else if (choice === 'enter') {
-      if (active !== tab) selectTab(tab);
-      focusTerminal(tab);
-    } else if (choice === 'browse') {
-      filesOpen = true;
-      serverInfoOpen = dockerOpen = false;
-      renderServerInfo();
-      renderDockerPanel();
-      renderContext();
-      await loadFiles(tab, path);
+    else {
+      const detail = node('p', '', endpoint(tab.host), ' · ', node('code', '', path));
+      if (await prompt('远端文件', [detail], '下载', () => true, [], { focusHeading: true, cancelLast: true })) {
+        await downloadRemotePath(tab, attempt, path);
+      }
     }
+  } else if (kind === 'directory') {
+    await enterTerminalDirectory(source, tab, attempt, path);
   } else {
     status('该路径是链接或特殊文件。');
   }
 }
 
-async function enterTerminalDirectory(tab, attempt, path) {
+async function enterTerminalDirectory(source, tab, attempt, path) {
   const { paths } = tab;
   const unconfirmed = '请让终端停在空的 Shell 提示符，再进入目录。';
-  if (!readySession(tab, attempt)) throw new Error('SSH 会话已变化，请重新选择路径。');
+  const current = () => active === source && readySession(tab, attempt) && !document.querySelector('dialog[open]');
+  if (!current()) return;
   if (tab.pendingAcks?.size) throw new Error(unconfirmed);
   if (!paths.emptyPrompt) {
     // Without a shell integration marker, verify the foreground shell as well as
     // the rendered prompt so password prompts and unfinished input stay intact.
     const prompt = paths.visiblePrompt;
-    if (!prompt || !terminalPaths.absolute(await api.ssh.directory?.(tab.id)) ||
-        prompt !== paths.visiblePrompt || tab.pendingAcks?.size) throw new Error(unconfirmed);
+    if (!prompt) throw new Error(unconfirmed);
+    const directory = await api.ssh.directory?.(tab.id);
+    if (!current()) return;
+    if (!terminalPaths.absolute(directory) || prompt !== paths.visiblePrompt || tab.pendingAcks?.size) throw new Error(unconfirmed);
   }
-  if (!dialog.open || !readySession(tab, attempt)) throw new Error('SSH 会话已变化，请重新选择路径。');
   const command = `cd -- '${path.replaceAll("'", "'\\''")}'\r`;
   tab.terminal.input(command, true);
+  if (active !== tab) selectTab(tab);
+  focusTerminal(tab);
 }
 
 function downloadRemotePath(tab, attempt, path, chooseDirectory = false) {
   if (!readySession(tab, attempt)) return;
   const split = path.lastIndexOf('/');
   return prepareTransfer(tab, 'down', [path.slice(split + 1)], { directory: path.slice(0, split) || '/', chooseDirectory });
+}
+
+function browseRemoteDirectory(tab, path, revealName) {
+  filesOpen = true;
+  serverInfoOpen = dockerOpen = false;
+  renderServerInfo();
+  renderDockerPanel();
+  renderContext();
+  return loadFiles(tab, path, revealName);
 }
 
 function recordOpenedFile(tab, attempt, path) {
@@ -6311,37 +6315,53 @@ function openRemoteFile(tab, path, trigger) {
   })();
 }
 
+const droppedFileLimit = '每次最多可拖入 100 个项目。';
+
 function handleFileDrag({ phase, position, count, ticket }) {
-  if (tabDrag?.started) return;
-  if (phase === 'enter' || phase === 'drop') draggedFileCount = count;
-  if (phase === 'leave') draggedFileCount = 0;
-  const overlay = $('terminal-drop');
-  const view = position && document.elementFromPoint(position.x, position.y)?.closest('.terminal-view');
-  const tab = view && [...tabs.values()].find(item => item.view === view);
-  const eligible = draggedFileCount > 0 && tab?.kind === 'shell' && readySession(tab) &&
-    !dialog.open && !fileEditor.open && !$('session-switcher').open;
-  overlay.hidden = phase === 'drop' || !eligible;
-  if (phase === 'drop') {
-    draggedFileCount = 0;
-    if (eligible) {
-      if (active !== tab) selectTab(tab);
-      void uploadDroppedFiles(tab, ticket, count).catch((error) => status(message(error)));
+  const terminalDrop = $('terminal-drop');
+  terminalDrop.hidden = filesDrop.hidden = true;
+  if (phase === 'enter') draggedFileCount = count;
+  const itemCount = phase === 'drop' ? count : draggedFileCount;
+  if (phase === 'leave' || phase === 'drop') draggedFileCount = 0;
+  if (!position || !itemCount || phase === 'leave' || tabDrag?.started || document.querySelector('dialog[open]')) return;
+
+  const target = document.elementFromPoint(position.x, position.y);
+  const panel = target?.closest('#files');
+  if (panel) {
+    const tab = origin();
+    if (panel.inert || !readySession(tab) || tab.files.loading || tab.files.error || !tab.files.directory || !tab.files.entries) return;
+    const directory = tab.files.directory;
+    if (phase === 'drop') void uploadDroppedFiles(tab, ticket, count, directory).catch(error => status(message(error)));
+    else {
+      filesDrop.textContent = itemCount > 100 ? droppedFileLimit : `松手上传到 ${endpoint(tab.host)} · ${directory}`;
+      filesDrop.hidden = false;
     }
-  } else if (eligible) {
+    return;
+  }
+
+  const view = target?.closest('.terminal-view');
+  const tab = view && [...tabs.values()].find(item => item.view === view);
+  if (tab?.kind !== 'shell' || !readySession(tab)) return;
+  if (phase === 'drop') {
+    if (active !== tab) selectTab(tab);
+    void uploadDroppedFiles(tab, ticket, count).catch(error => status(message(error)));
+  } else {
     const stage = $('terminal-stage').getBoundingClientRect();
     const pane = view.getBoundingClientRect();
-    overlay.style.inset = `${pane.top - stage.top + 8}px ${stage.right - pane.right + 8}px ${stage.bottom - pane.bottom + 8}px ${pane.left - stage.left + 8}px`;
-    overlay.textContent = draggedFileCount > 100 ? '每次可上传最多 100 个普通文件。'
-      : `松手上传到 ${endpoint(tab.host)} 的终端当前目录`;
+    terminalDrop.style.inset = `${pane.top - stage.top + 8}px ${stage.right - pane.right + 8}px ${stage.bottom - pane.bottom + 8}px ${pane.left - stage.left + 8}px`;
+    terminalDrop.textContent = itemCount > 100 ? droppedFileLimit : `松手上传到 ${endpoint(tab.host)} 的终端当前目录`;
+    terminalDrop.hidden = false;
   }
 }
 
-async function uploadDroppedFiles(tab, ticket, count) {
-  if (count > 100) throw new Error('每次可上传最多 100 个普通文件。');
+async function uploadDroppedFiles(tab, ticket, count, directory) {
+  if (count > 100) throw new Error(droppedFileLimit);
+  if (!ticket) throw new Error('无法读取拖入的项目，请重新拖入。');
+  if (directory) return prepareTransfer(tab, 'up', undefined, { directory, dropTicket: ticket });
   const attempt = tab.attempts;
   status('正在核对当前终端目录…');
   const current = await api.ssh.directory?.(tab.id);
-  let directory = terminalPaths.absolute(current) ? current : tab.paths.uploadDirectory;
+  directory = terminalPaths.absolute(current) ? current : tab.paths.uploadDirectory;
   if (!readySession(tab, attempt) || active !== tab || dialog.open || $('session-switcher').open) return;
   status(`${tab.host.name} · SSH 已连接${tab.jumpHost ? `（经 ${tab.jumpHost.name}）` : ''}`);
   if (!directory) {
@@ -6556,6 +6576,7 @@ async function goToRemoteDirectory(tab) {
 
 function renderFiles() {
   const panel = $('files');
+  filesDrop.hidden = true;
   if (hostMenu && panel.contains(hostMenu.anchor)) closeHostMenu();
   const tab = origin();
   const open = filesOpen && Boolean(tab) && (!active.connectionPage || active.connectionPage.hidden);
@@ -6567,7 +6588,7 @@ function renderFiles() {
   const close = button('×', toggleFiles, 'file-icon-button', '关闭文件区');
   const heading = node('header', 'file-heading', chromeIcon('folder'),
     node('div', 'file-heading-title', node('strong', '', '远端文件'), host), close);
-  panel.replaceChildren(heading);
+  panel.replaceChildren(heading, filesDrop);
   if (tab.status !== 'ready') {
     panel.append(node('div', 'empty-state', settingsIcon('folder'), node('p', 'muted', '连接 SSH 后可浏览文件。')));
     return;
@@ -6714,7 +6735,15 @@ function renderFiles() {
           row.append(entry);
         }
       }
-      if (kind === 'directory') row.append(fileEntry(name, kind, () => loadFiles(tab, pathOf(tab, name))));
+      if (kind === 'directory') {
+        const entry = fileEntry(name, kind, () => loadFiles(tab, target.path));
+        entry.addEventListener('click', event => {
+          if (!keyboard.primary(event)) return;
+          event.stopImmediatePropagation();
+          void openTerminalPath(active, target.path).catch(error => status(message(error)));
+        }, true);
+        row.append(entry);
+      }
       if (kind === 'other') row.append(summaryText('span', name));
       row.append(node('small', '', kind === 'directory' ? '目录' : kind === 'file' ? bytes(size) : '链接或特殊文件'));
       if (selectable(kind)) {
@@ -7143,12 +7172,7 @@ async function continueTransferAction(tab) {
       if (current) { current.route = route; transferHostsChanged = true; }
       if (active !== tab || !readySession(tab, attempt) || dialog.open || fileEditor.open) return;
       const split = path.lastIndexOf('/');
-      filesOpen = true;
-      serverInfoOpen = dockerOpen = false;
-      renderServerInfo();
-      renderDockerPanel();
-      renderContext();
-      await loadFiles(tab, path.slice(0, split) || '/', path.slice(split + 1));
+      await browseRemoteDirectory(tab, path.slice(0, split) || '/', path.slice(split + 1));
       return;
     }
     if (action === 'resume' || action === 'discard') {

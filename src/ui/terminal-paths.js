@@ -147,32 +147,49 @@
     }
 
     function provideLinks(line, callback) {
-      callback(rowLinks(line).map(({ path, text, range }) => ({
-        text, range,
-        activate: (event) => {
-          if (window.keyboardShortcuts.primary(event) && event.button === 0) {
-            activate(path, text, mayProbe(range));
-          }
-        }
-      })));
+      // Keep xterm's hover decoration. Clicks resolve their own position, even
+      // when there was no mousemove to establish a hovered link first.
+      callback(rowLinks(line).map(({ text, range }) => ({ text, range, activate: () => {} })));
     }
     terminal.registerLinkProvider({ provideLinks });
 
+    function hitAt(clientX, clientY, includeBareNames = true) {
+      const rect = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
+      if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return { blank: true };
+      const x = Math.floor((clientX - rect.left) / rect.width * terminal.cols);
+      const y = terminal.buffer.active.viewportY + Math.floor((clientY - rect.top) / rect.height * terminal.rows);
+      const link = rowLinks(y + 1, includeBareNames).find(({ range: { start, end } }) =>
+        (y + 1 > start.y || x + 1 >= start.x) && (y + 1 < end.y || x + 1 <= end.x));
+      const selection = terminal.getSelectionPosition();
+      const selected = selection && (y > selection.start.y || (y === selection.start.y && x >= selection.start.x)) &&
+        (y < selection.end.y || (y === selection.end.y && x < selection.end.x));
+      const cell = terminal.buffer.active.getLine(y)?.getCell(x);
+      return { link: link && { ...link, mayProbe: mayProbe(link.range) }, selected,
+        blank: !link && !cell?.getChars().trim() && cell?.getWidth() !== 0 };
+    }
+
+    let pressedLink;
+    const primaryClick = event => event.button === 0 && window.keyboardShortcuts.primary(event);
+    terminal.element.addEventListener('mousedown', event => {
+      pressedLink = undefined;
+      if (!primaryClick(event)) return;
+      const { clientX, clientY } = event;
+      const { link } = hitAt(clientX, clientY, false);
+      if (link) pressedLink = { link, clientX, clientY };
+    }, true);
+    terminal.element.addEventListener('mouseup', event => {
+      const press = pressedLink;
+      pressedLink = undefined;
+      if (!press || !primaryClick(event) || Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 4) return;
+      const { link } = hitAt(event.clientX, event.clientY, false);
+      if (!link || link.text !== press.link.text || link.path !== press.link.path) return;
+      event.preventDefault();
+      terminal.clearSelection();
+      activate(link.path, link.text, link.mayProbe);
+    }, true);
+
     return {
-      hitAt(clientX, clientY) {
-        const rect = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
-        if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return { blank: true };
-        const x = Math.floor((clientX - rect.left) / rect.width * terminal.cols);
-        const y = terminal.buffer.active.viewportY + Math.floor((clientY - rect.top) / rect.height * terminal.rows);
-        const link = rowLinks(y + 1, true).find(({ range: { start, end } }) =>
-          (y + 1 > start.y || x + 1 >= start.x) && (y + 1 < end.y || x + 1 <= end.x));
-        const selection = terminal.getSelectionPosition();
-        const selected = selection && (y > selection.start.y || (y === selection.start.y && x >= selection.start.x)) &&
-          (y < selection.end.y || (y === selection.end.y && x < selection.end.x));
-        const cell = terminal.buffer.active.getLine(y)?.getCell(x);
-        return { link: link && { ...link, mayProbe: mayProbe(link.range) }, selected,
-          blank: !link && !cell?.getChars().trim() && cell?.getWidth() !== 0 };
-      },
+      hitAt,
       displayCleared() {
         for (const { marker } of directories.slice()) marker.dispose();
         prompt = undefined;

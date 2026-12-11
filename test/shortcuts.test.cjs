@@ -55,28 +55,40 @@ test('terminal path links require the platform modifier before opening a remote 
     vm.runInNewContext(source, { window, TextEncoder });
     const text = '/etc/test.json';
     let provider;
+    const listeners = {};
     const opened = [];
     const terminal = {
-      buffer: { active: { type: 'normal', getNullCell() {}, getLine: row => row === 0 ? {
+      buffer: { active: { type: 'normal', viewportY: 0, getNullCell() {}, getLine: row => row === 0 ? {
         length: text.length, isWrapped: false,
         getCell: index => ({ getWidth: () => 1, getChars: () => text[index] || '' })
       } : undefined }, onBufferChange() {} },
       getSelectionPosition: () => ({ start: {x:0,y:0}, end: {x:4,y:0} }),
+      clearSelection() {}, cols: 20, rows: 2,
+      element: {
+        addEventListener(type, listener) { listeners[type] = listener; },
+        querySelector: () => ({ getBoundingClientRect: () =>
+          ({ left: 100, right: 300, top: 20, bottom: 60, width: 200, height: 40 }) })
+      },
       modes: { mouseTrackingMode: 'none' }, parser: { registerOscHandler() {} },
       registerLinkProvider: value => { provider = value; }
     };
     const paths = window.terminalPaths.observe(terminal, path => opened.push(path), () => {}, () => true);
+    const point = { button: 0, clientX: 115, clientY: 24, preventDefault() {} };
+    listeners.mousedown(event('', point));
+    listeners.mouseup(event('', point));
+    assert.equal(opened.length, 0);
+    const modified = event('', { ...point, [platform === 'Win32' ? 'ctrlKey' : 'metaKey']: true });
+    listeners.mousedown(modified);
+    listeners.mouseup({ ...modified, clientX: 125 });
+    assert.equal(opened.length, 0);
+    listeners.mousedown(modified);
+    listeners.mouseup(modified);
+    assert.deepEqual(opened, [text]);
     let link;
     provider.provideLinks(1, links => { [link] = links; });
-    link.activate(event('', { button: 0 }));
-    assert.equal(opened.length, 0);
-    link.activate(event('', { button: 0, [platform === 'Win32' ? 'ctrlKey' : 'metaKey']: true }));
+    assert.equal(link.text, text);
+    link.activate(modified);
     assert.deepEqual(opened, [text]);
-    terminal.cols = 20;
-    terminal.rows = 2;
-    terminal.buffer.active.viewportY = 0;
-    terminal.element = { querySelector: () => ({ getBoundingClientRect: () =>
-      ({ left: 100, right: 300, top: 20, bottom: 60, width: 200, height: 40 }) }) };
     assert.equal(paths.hitAt(115, 24).link?.text, text);
     assert.equal(paths.hitAt(115, 24).selected, true);
     assert.equal(paths.hitAt(295, 24).selected, false);

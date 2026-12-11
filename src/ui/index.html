@@ -132,7 +132,7 @@
           <section id="terminal-stage" aria-label="终端工作区">
             <div id="terminal-views"></div>
             <div id="session-notice" hidden></div>
-            <div id="terminal-drop" aria-hidden="true" hidden></div>
+            <div id="terminal-drop" class="file-drop-overlay" aria-hidden="true" hidden></div>
             <button id="terminal-bottom" type="button" class="outlined" hidden>↓ 回到底部</button>
             <form id="terminal-find" hidden>
               <input type="search" aria-label="查找终端输出" placeholder="查找终端输出">
@@ -140,7 +140,9 @@
               <button type="button" id="close-find" aria-label="关闭查找">×</button>
             </form>
           </section>
-          <aside id="files" aria-label="远端文件" inert></aside>
+          <aside id="files" aria-label="远端文件" inert>
+            <div id="files-drop" class="file-drop-overlay" aria-hidden="true" hidden></div>
+          </aside>
           <aside id="server-info" aria-label="服务器信息" hidden inert></aside>
           <aside id="docker-containers" aria-label="Docker 容器" hidden inert></aside>
         </div>

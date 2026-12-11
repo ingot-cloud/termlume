@@ -382,7 +382,7 @@ code, kbd { font-family: SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .connection-log { white-space: pre-wrap; background: var(--bar); border: 1px solid var(--border); border-radius: var(--radius-item); padding: var(--space-3); font-size: 12px; }
 #terminal-views:is([data-split="horizontal"], [data-split="vertical"], [data-split="grid"], [data-split="tree"]) .connection-page { top: 32px; padding: var(--space-4); }
 #terminal-bottom { position: absolute; z-index: 2; right: 18px; bottom: 12px; box-shadow: none; }
-#terminal-drop { position: absolute; z-index: 3; inset: 8px; display: grid; place-content: center; padding: 16px; pointer-events: none; text-align: center; overflow-wrap: anywhere; color: var(--text); background: color-mix(in srgb, var(--bg) 93%, transparent); border: 2px dashed var(--accent); border-radius: 10px; font-size: 15px; font-weight: 600; }
+.file-drop-overlay { position: absolute; z-index: 3; inset: 8px; display: grid; place-content: center; padding: 16px; pointer-events: none; text-align: center; overflow-wrap: anywhere; color: var(--text); background: color-mix(in srgb, var(--bg) 93%, transparent); border: 2px dashed var(--accent); border-radius: 10px; font-size: 15px; font-weight: 600; }
 #session-notice, #terminal-find { position: absolute; z-index: 2; top: 12px; right: 12px; background: var(--raise); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
 #session-notice { left: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: calc(100% - 24px); overflow: auto; overflow-wrap: anywhere; }
 #terminal-find { display: flex; max-width: calc(100% - 24px); padding: 4px; }

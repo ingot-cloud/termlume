@@ -1821,6 +1821,19 @@ async function main() {
       await run('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: `Key${name.toUpperCase()}`, windowsVirtualKeyCode: virtual, modifiers: 2 });
     }
     assert.deepEqual(await js("previewCalls.filter(([type]) => type === 'input').map(([, value]) => value.data)"), ['\x03', '\x04', '\x12']);
+    const directoryLink = await js(`(async () => {
+      const {terminal, paths} = active;
+      paths.reset();
+      await new Promise(resolve => terminal.write('\\r\\n/srv/app/folder\\r\\n[ops@api ~]$ ', resolve));
+      const rect = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
+      const {baseY, cursorY, viewportY} = terminal.buffer.active;
+      return { x: rect.left + 3 * rect.width / terminal.cols,
+        y: rect.top + (baseY + cursorY - viewportY - 0.5) * rect.height / terminal.rows };
+    })()`);
+    await run('Input.dispatchMouseEvent', {type:'mousePressed', ...directoryLink, modifiers, button:'left', clickCount:1});
+    await run('Input.dispatchMouseEvent', {type:'mouseReleased', ...directoryLink, modifiers, button:'left', clickCount:1});
+    await wait(`previewCalls.some(([type, value]) => type === 'input' && value.data === ${JSON.stringify("cd -- '/srv/app/folder'\r")})`);
+    assert.equal(await js('dialog.open'), false, `${prefix}click enters the terminal directory without a dialog`);
     await js("openTerminalPath(active, '/srv/app/config.json')");
     await wait("Boolean(fileEditor.querySelector('.cm-content'))");
     await js("fileEditor.querySelector('[aria-label=编辑]').click(); fileEditor.querySelector('.cm-content').focus(); document.execCommand('insertText', false, ' ')");

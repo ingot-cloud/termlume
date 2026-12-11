@@ -662,25 +662,14 @@
     findButton(dialog, '填入终端').click();
     await shortcut;
     assert(tabs.size === beforeShortcut && active === production && previewCalls.at(-1)[1].data === 'df -h', '内置快捷命令填入当前会话，不回车或创建标签');
-    const folder = openLinkedTerminalPath(production, undefined, 'config');
-    await tick();
-    assert(dialog.open && !dialog.querySelector('input') && document.activeElement.id === 'dialog-title' &&
-      [...dialog.querySelectorAll('.actions button')].map(b => b.textContent).join('、') === '进入、下载、文件区打开、取消',
-      '远端目录按顺序显示操作，焦点停在标题');
     const pendingInputs = previewCalls.filter(([type]) => type === 'input').length;
-    findButton(dialog, '进入').click();
-    await tick();
-    assert(dialog.open && dialog.querySelector('[role=alert]').textContent.includes('空的 Shell 提示符') &&
-      previewCalls.filter(([type]) => type === 'input').length === pendingInputs, '目录操作保留尚未提交的终端输入');
-    dialog.close();
-    await folder;
+    const blocked = await openLinkedTerminalPath(production, undefined, 'config').catch(error => error.message);
+    assert(!dialog.open && blocked?.includes('空的 Shell 提示符') &&
+      previewCalls.filter(([type]) => type === 'input').length === pendingInputs, '直接打开目录保留尚未提交的终端输入');
     production.terminal.input('\r', true);
     await new Promise(resolve => production.terminal.write('\r\n[ops@api ~]$ ', resolve));
-    const enterFolder = openLinkedTerminalPath(production, "/srv/app/it's ready");
-    await tick();
-    findButton(dialog, '进入').click();
-    await enterFolder;
-    assert(previewCalls.at(-1)[0] === 'input' && previewCalls.at(-1)[1].id === production.id &&
+    await openLinkedTerminalPath(production, "/srv/app/it's ready");
+    assert(!dialog.open && previewCalls.at(-1)[0] === 'input' && previewCalls.at(-1)[1].id === production.id &&
       previewCalls.at(-1)[1].data === "cd -- '/srv/app/it'\\''s ready'\r", '目录操作直接执行安全引用的 cd');
     const readText = api.files.readText;
     api.files.readText = async () => { throw new Error('文件超出编辑器大小限制'); };
@@ -965,7 +954,7 @@
       const terminalDirectory = '/srv/当前 目录';
       api.files.prepare = async req => {
         previewCalls.push(['drop-prepare',req]);
-        return {ticket:req.dropTicket,files:[{target:req.directory+'/sample.log',exists:req.dropTicket==='collision',canReplace:true}]};
+        return {ticket:req.dropTicket,files:[{target:req.directory+'/sample.log',exists:req.dropTicket.endsWith('collision'),canReplace:true}]};
       };
       await uploadDroppedFiles(production,'drop-new',1);
       assert(previewCalls.some(([action,value])=>action==='drop-prepare' && value.id===production.id && value.directory===terminalDirectory) &&
@@ -974,6 +963,32 @@
       const collision = uploadDroppedFiles(production,'collision',1); await tick();
       assert(dialog.open && dialog.textContent.includes(terminalDirectory) && dialog.querySelector('select').options.length===3, '拖入同名文件仍可核对目标和选择冲突策略');
       findButton(dialog,'取消').click(); await collision;
+
+      const wasOpen = filesOpen;
+      if (!wasOpen) toggleFiles();
+      await loadFiles(production, '/var/log/应用');
+      const panel = $('files');
+      await tick();
+      await Promise.all(panel.getAnimations().map(animation => animation.finished));
+      const bounds = panel.getBoundingClientRect();
+      const position = {x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2};
+      api.ssh.directory = async () => { throw new Error('文件面板拖放不应查询终端目录'); };
+      handleFileDrag({phase:'enter', position, count:2});
+      assert(!$('files-drop').hidden && $('terminal-drop').hidden && $('files-drop').textContent.includes(production.files.directory),
+        '拖入文件面板仅显示当前远端目录的上传提示');
+      handleFileDrag({phase:'leave'});
+      assert($('files-drop').hidden, '离开文件面板后隐藏上传提示');
+      handleFileDrag({phase:'drop', position, count:2, ticket:'panel-drop'}); await tick();
+      assert($('files-drop').hidden && !dialog.open &&
+        previewCalls.some(([type, value]) => type==='drop-prepare' && value.dropTicket==='panel-drop' && value.id===production.id && value.directory==='/var/log/应用') &&
+        previewCalls.some(([type, value]) => type==='enqueue' && value.ticket==='panel-drop' && value.policy==='skip'),
+        '文件面板拖放绑定浏览目录，无冲突直接入队');
+      handleFileDrag({phase:'drop', position, count:1, ticket:'panel-collision'}); await tick();
+      assert(dialog.open && dialog.textContent.includes('/var/log/应用') && dialog.querySelector('select').options.length===3 &&
+        !previewCalls.some(([type, value]) => type==='enqueue' && value.ticket==='panel-collision'), '文件面板拖入同名文件先确认');
+      findButton(dialog,'取消').click(); await tick();
+      if (!wasOpen) toggleFiles();
+
       production.paths.reset();
       api.ssh.directory = async () => null;
       const unknown = uploadDroppedFiles(production,'unknown',1); await tick();
@@ -1076,8 +1091,23 @@
       for (const action of ['rename', 'copy']) api.files[action] = async value => { calls.push([action,value]); };
       const base = production.files.directory;
       let menu = rowMenu('nginx');
-      assert(findButton(menu,'跟踪日志（tail -f）').disabled && !findButton(menu,'移动到…').disabled &&
+      assert([...menu.querySelectorAll('button:not([hidden])')].slice(0, 3).map(button => button.textContent).join('、') === '打开、下载、文件区打开' &&
+        findButton(menu,'跟踪日志（tail -f）').disabled && !findButton(menu,'移动到…').disabled &&
         !menu.textContent.includes('清空当前终端显示'), '文件夹右键可移动、禁用日志且不显示清屏');
+      await new Promise(resolve => production.terminal.write('\r\n[ops@api ~]$ ', resolve));
+      findButton(menu, '打开').click(); await tick();
+      assert(!dialog.open && production.files.directory === base && previewCalls.at(-1)[1].data === `cd -- '${base}/nginx'\r`,
+        '文件区目录右键打开直接进入终端目录，文件区保留当前位置');
+      const entry = $('files').querySelector('.file-entry-directory[aria-label="nginx"]');
+      const beforeClick = previewCalls.length;
+      entry.dispatchEvent(new MouseEvent('click', { bubbles:true, [keyboard.isMac ? 'metaKey' : 'ctrlKey']:true })); await tick();
+      assert(!dialog.open && production.files.directory === base && previewCalls.slice(beforeClick).some(([type, value]) =>
+        type === 'input' && value.data === `cd -- '${base}/nginx'\r`),
+        '修饰键单击文件区目录直接在终端进入');
+      findButton(rowMenu('nginx'), '下载').click(); await tick();
+      assert(previewCalls.at(-1)[0] === 'prepare' && previewCalls.at(-1)[1].directory === base &&
+        previewCalls.at(-1)[1].names[0] === 'nginx', '右键下载继续使用所点目录和原父路径');
+      menu = rowMenu('nginx');
       findButton(menu, '删除').click(); await tick();
       assert(dialog.textContent.includes(base + '/nginx') && !dialog.textContent.includes('error.log'), '右键删除只预览点击的行，忽略其他勾选项');
       findButton(dialog, '永久删除').click(); await tick();
@@ -1088,7 +1118,7 @@
         ['移动到…','rename','/archive','/archive/access.log'],
         ['复制到…','copy','/archive','/archive/access.log']]) {
         menu = rowMenu('access.log');
-        assert(!findButton(menu,'跟踪日志（tail -f）').disabled, '普通文件可以跟踪日志');
+        assert(!findButton(menu,'跟踪日志（tail -f）').disabled && findButton(menu,'文件区打开').hidden, '普通文件可以跟踪日志');
         findButton(menu, label).click(); await tick();
         dialog.querySelector('input').value = value;
         dialog.querySelector('form').requestSubmit(); await tick();
@@ -1149,6 +1179,8 @@
       contextAt(1, 1); await tick();
       assert(findButton(hostMenu.panel, '跟踪日志（tail -f）').disabled && !findButton(hostMenu.panel, '复制到…').disabled &&
         !hostMenu.panel.textContent.includes('清空当前终端显示'), '终端目录右键根据远端类型禁用跟踪并允许复制');
+      findButton(hostMenu.panel, '文件区打开').click(); await tick();
+      assert(filesOpen && production.files.directory === '/folder' && inputCount() === before, '终端目录右键可直接在文件区浏览');
       const originalInspect = api.files.inspect;
       let finish;
       api.files.inspect = () => new Promise(resolve => { finish = resolve; });
