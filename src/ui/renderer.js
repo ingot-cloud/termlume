@@ -2485,13 +2485,39 @@ async function manageLayouts(page) {
   }
 }
 
+function commandTagFilter(snippets, initial, onChange) {
+  const select = node('select');
+  const categories = snippets.filter(s => s.builtin).map(s => s.tags[0]).filter(Boolean);
+  const tags = new Set([...categories, ...snippets.flatMap(s => s.tags)]);
+  select.append(new Option('全部标签', ''));
+  for (const tag of tags) select.append(new Option(tag, tag));
+  if (tags.has(initial)) select.value = initial;
+  select.addEventListener('change', onChange);
+  const picker = selectControl(select, '命令分类和标签', { searchable: true, placeholder: '搜索分类和标签' });
+  picker.classList.add('command-filter');
+  return { select, picker };
+}
+
+function commandParametersEditor(command) {
+  const buttons = node('div', 'command-parameters');
+  for (const [key, { label }] of Object.entries(commandLibrary.fields)) {
+    const token = `{{${key}}}`;
+    buttons.append(button(label, () => {
+      command.setRangeText(token, command.selectionStart, command.selectionEnd, 'end');
+      command.focus();
+      command.dispatchEvent(new Event('input', { bubbles: true }));
+    }, 'outlined', `插入${label} ${token}`));
+  }
+  return node('div', 'command-parameter-editor', node('p', 'muted', '点击插入参数，使用时填写并预览。文本参数会自动加引号，请勿重复加引号。'), buttons);
+}
+
 async function manageSnippets(session, page) {
   if (!page) return openSettings('snippets', session);
   const ask = settingsAsk(page);
   const close = () => finishSettingsPrompt(page);
 
   const attempt = session?.attempts;
-  let query = '';
+  let query = '', tag = '';
   while (page.active && !vaultStatus.locked) {
     let snippets = commandLibrary.sorted(await api.snippets.list());
     if (!page.active) return;
@@ -2503,6 +2529,7 @@ async function manageSnippets(session, page) {
     const create = button('新建命令', () => pick({ create: true }), 'primary');
     const list = node('div', 'command-library-grid');
     const help = node('p', 'muted command-library-help');
+    const filter = commandTagFilter(snippets, tag, () => render());
     let savingOrder = false;
     const saveOrder = async (ids, movedId) => {
       if (savingOrder || !page.active || vaultStatus.locked || search.value.trim()) return;
@@ -2530,9 +2557,10 @@ async function manageSnippets(session, page) {
       if (orderDrag && list.contains(orderDrag.source)) cancelOrderDrag();
       if (hostMenu && list.contains(hostMenu.anchor)) closeHostMenu();
       query = search.value;
-      const filtered = Boolean(query.trim());
-      help.textContent = filtered ? '清除搜索后可拖动排序。' : '拖动卡片手柄可调整顺序。';
-      const visible = snippets.filter(s => matchesQuery(query, s.name, s.command, s.tags));
+      tag = filter.select.value;
+      const filtered = Boolean(query.trim() || tag);
+      const visible = snippets.filter(s => (!tag || s.tags.includes(tag)) && matchesQuery(query, s.name, s.command, s.tags));
+      help.textContent = `${visible.length} 条命令 · ${filtered ? '清除搜索和标签筛选后可拖动排序。' : '拖动卡片手柄可调整顺序。'}`;
       const ids = snippets.map(s => s.id);
       list.replaceChildren(...visible.map(s => {
         const pin = button(s.pinned ? '★ 快捷' : '☆ 设为快捷', () => pick({ pin: s }), 'outlined command-pin', `${s.pinned ? '取消快捷' : '设为快捷'} ${s.name}`);
@@ -2546,7 +2574,8 @@ async function manageSnippets(session, page) {
           if (!/[\r\n]/.test(s.command)) actions.append(button('填入终端', () => pick({ use: s }), 'outlined', `填入终端 ${s.name}`));
           actions.append(button('独立执行', () => pick({ run: s }), 'outlined', `独立执行 ${s.name}`));
         }
-        const card = node('section', 'command-library-card', heading, node('code', 'command-library-code', s.command), actions);
+        const tags = node('div', 'command-tags', ...s.tags.map(label => node('span', '', label)));
+        const card = node('section', 'command-library-card', heading, node('code', 'command-library-code', s.command), tags, actions);
         card.dataset.orderId = s.id;
         if (api.snippets.reorder) {
           const index = ids.indexOf(s.id);
@@ -2585,7 +2614,7 @@ async function manageSnippets(session, page) {
       if (!visible.length) list.append(node('p', 'muted command-library-empty', '没有匹配的命令。'));
     };
     search.addEventListener('input', render); render();
-    const toolbar = node('div', 'settings-list-toolbar', search, create);
+    const toolbar = node('div', 'settings-list-toolbar command-toolbar', search, filter.picker, create);
     await ask('命令库', [toolbar, help, list], '关闭', () => true);
     if (!choice) break;
     if (choice.use) { await useLibraryCommand(session, choice.use, undefined, attempt); return; }
@@ -2606,7 +2635,7 @@ async function manageSnippets(session, page) {
     const command = node('textarea'); command.rows = 7; command.value = s?.command || ''; command.required = true;
     const pinned = node('input'); pinned.type = 'checkbox'; pinned.checked = s ? Boolean(s.pinned) : true;
     await ask(s ? '编辑命令' : '新建命令', [field('名称', name), field('命令文本', command),
-      node('p', 'muted', '可使用 {{path}}、{{service}}、{{lines}}，使用时填写日志路径、服务名和行数。路径与服务名会自动转义。'),
+      commandParametersEditor(command),
       field('标签（逗号分隔）', tags), node('label', 'checkbox-row', pinned, '设为顶部快捷按钮')], '保存命令', () =>
       api.snippets.save({ snippet: { ...s, name: name.value, command: command.value,
         tags: tags.value.split(/[,，]/).map(t => t.trim()).filter(Boolean), pinned: pinned.checked,
@@ -4926,16 +4955,23 @@ async function useLibraryCommand(session, snippet, paste = !/[\r\n]/.test(snippe
   const keys = commandLibrary.parameters(snippet.command);
   if (!keys.length) return useSnippet(session, snippet, paste, attempt);
   const profile = hosts.find(host => host.id === session.host.id) || session.host;
-  const values = { path: profile.logPath || '', service: profile.service || 'sshd.service', lines: 100 };
+  const defaults = { path: profile.logPath || '', service: profile.service || 'sshd.service',
+    lines: snippet.builtin === 'docker-logs' ? 200 : 100, directory: '.', limit: 10 };
+  const values = Object.fromEntries(keys.map(key => [key, defaults[key] ?? '']));
   const fields = [node('p', 'muted', `目标 ${session.host.name} · ${endpoint(session.host)}`)];
   const preview = node('code', 'command-preview');
   const update = () => { try { preview.textContent = commandLibrary.render(snippet.command, values); } catch (error) { preview.textContent = message(error); } };
   for (const key of keys) {
-    const control = input(String(values[key]), key === 'lines' ? 'number' : 'text');
+    const { label, max, placeholder } = commandLibrary.fields[key];
+    const control = input(String(values[key]), max ? 'number' : 'text');
+    control.placeholder = placeholder || '';
     control.required = true;
-    if (key === 'lines') { control.min = 1; control.max = 10000; }
-    control.addEventListener('input', () => { values[key] = key === 'lines' ? Number(control.value) : control.value; update(); });
-    fields.push(field(({ path: '日志文件绝对路径', service: '服务名', lines: '行数' })[key], control));
+    if (max) { control.min = 1; control.max = max; }
+    control.addEventListener('input', () => { values[key] = max ? control.valueAsNumber : control.value; update(); });
+    fields.push(field(label, control));
+    if (key === 'directory') fields.push(node('p', 'muted', paste
+      ? '使用 . 统计终端当前目录，也可填写其他路径。'
+      : '独立执行不会沿用终端当前目录。要统计指定目录，请填写绝对路径。'));
   }
   update();
   const confirmed = await prompt(snippet.name, [...fields, preview], paste ? '填入终端' : '预览执行', () => {
@@ -4953,11 +4989,12 @@ async function openQuickCommands() {
   const search = input('', 'search');
   search.placeholder = '搜索命令名称、标签和内容'; search.setAttribute('aria-label', search.placeholder);
   const choices = node('div', 'palette-list quick-command-panel');
+  const filter = commandTagFilter(snippets, '', () => update());
   let selected, entries = [];
   const choose = action => { selected = action; dialog.close(); };
   const update = () => {
-    const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const matches = snippets.filter(s => words.every(word => `${s.name} ${s.command} ${s.tags.join(' ')}`.toLowerCase().includes(word)));
+    const tag = filter.select.value;
+    const matches = snippets.filter(s => (!tag || s.tags.includes(tag)) && matchesQuery(search.value, s.name, s.command, s.tags));
     entries = []; choices.replaceChildren();
     for (const [pinned, label] of [[true, '常用快捷'], [false, '其他命令']]) {
       const group = matches.filter(s => Boolean(s.pinned) === pinned);
@@ -4965,11 +5002,11 @@ async function openQuickCommands() {
       choices.append(node('h3', 'palette-group', label));
       const section = node('div', pinned ? 'quick-command-grid' : 'quick-command-list');
       for (const snippet of group) {
-        const multiline = /[\r\n]/.test(snippet.command), parameters = commandLibrary.parameters(snippet.command).length > 0;
+        const multiline = /[\r\n]/.test(snippet.command), keys = commandLibrary.parameters(snippet.command);
         const run = () => useLibraryCommand(session, snippet, !multiline, attempt);
         const control = button('', () => choose(run), `palette-choice ${pinned ? 'quick-command-tile' : 'quick-command-row'}`);
-        control.append(summaryText('span', pinned ? snippet.name : `${multiline ? '独立执行' : parameters ? '填写参数' : '填入终端'} · ${snippet.name}`),
-          summaryText('small', parameters ? '填写参数后预览' : multiline ? '预览后独立执行' : snippet.command));
+        control.append(summaryText('span', pinned ? snippet.name : `${multiline ? '独立执行' : keys.length ? '填写参数' : '填入终端'} · ${snippet.name}`),
+          summaryText('small', keys.length ? `填写${keys.map(key => commandLibrary.fields[key].label).join('、')}` : multiline ? '预览后独立执行' : snippet.command));
         control.disabled = !readySession(session, attempt);
         if (!control.disabled) entries.push(run);
         section.append(control);
@@ -4982,7 +5019,7 @@ async function openQuickCommands() {
   };
   search.addEventListener('input', update);
   const target = node('p', 'palette-target muted', session ? `命令目标：${session.host.name} · ${endpoint(session.host)}` : '连接主机后可使用命令');
-  const selection = prompt('快捷命令', [search, target, choices], '使用首项', () => entries[0],
+  const selection = prompt('快捷命令', [node('div', 'command-toolbar', search, filter.picker), target, choices], '使用首项', () => entries[0],
     [button('管理命令库', () => choose(() => manageSnippets(session)), 'outlined')]);
   wireSearchChoices(search.form, search, choices, '.palette-choice:not(:disabled)');
   update();
@@ -5659,7 +5696,7 @@ function clearTerminalDisplay(tab) {
     tab.paths.displayCleared();
     tab.terminal.scrollToBottom();
     if (active === tab) renderTerminalBottom();
-  });
+  }, () => tab.paths.keepInputOnClear);
 }
 
 function openTerminalMenu(tab, event) {

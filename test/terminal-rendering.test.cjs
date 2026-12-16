@@ -33,3 +33,33 @@ test('closing a terminal releases queued output acknowledgements and pending fit
   assert.equal(acknowledgements, 2);
   assert.equal(fits, 0);
 });
+
+test('clear decides whether to retain the input row between parsed SSH frames', () => {
+  const calls = [], pending = [];
+  let atPrompt = false;
+  const terminal = {
+    buffer: { active: { type: 'normal', cursorY: 12, baseY: 3, getLine: () => ({ isWrapped: false }) } },
+    modes: { mouseTrackingMode: 'none' },
+    write(data, done) { calls.push(data); pending.push(done); },
+    clearSelection() { calls.push('deselect'); },
+    clear() { calls.push('keep row'); }
+  };
+  const rendering = createRendering(terminal);
+  rendering.write('-bash-4.2# ', () => { atPrompt = true; });
+  rendering.clear(() => calls.push('cleared'), () => atPrompt);
+  rendering.write('ls');
+  assert.deepEqual(calls, ['-bash-4.2# ']);
+  pending.shift()();
+  assert.deepEqual(calls, ['-bash-4.2# ', 'deselect', 'keep row', 'cleared', 'ls']);
+  pending.shift()();
+  rendering.clear(undefined, () => false);
+  assert.equal(calls.at(-1), '\x1b[2J\x1b[3J\x1b[H');
+  pending.shift()();
+  terminal.buffer.active.type = 'alternate';
+  const count = calls.length;
+  rendering.clear(undefined, () => true);
+  terminal.buffer.active.type = 'normal';
+  terminal.modes.mouseTrackingMode = 'vt200';
+  rendering.clear(undefined, () => true);
+  assert.equal(calls.length, count);
+});

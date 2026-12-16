@@ -299,7 +299,17 @@
     openSettings('snippets'); await tick();
     const commandSnapshot = structuredClone(previewSnippets);
     const builtinDisk = previewSnippets.find(s => s.builtin === 'disk');
-    assert($('settings-page').querySelectorAll('.command-badge').length === 4, '命令库直接列出四条可编辑的内置命令');
+    assert($('settings-page').querySelectorAll('.command-badge').length === 31, '命令库列出 31 条内置命令');
+    const tagFilter = $('settings-page').querySelector('.command-filter select');
+    tagFilter.value = 'Docker'; tagFilter.dispatchEvent(new Event('change'));
+    assert($('settings-page').querySelectorAll('.command-library-card').length === 6 &&
+      $('settings-page').querySelector('.order-handle').disabled, '筛选 Docker 命令时禁用排序');
+    const libraryQuery = $('settings-page').querySelector('input[type="search"]');
+    libraryQuery.value = '实时 日志'; libraryQuery.dispatchEvent(new Event('input'));
+    assert($('settings-page').querySelectorAll('.command-library-card').length === 1 &&
+      $('settings-page').querySelector('.command-tags').textContent.includes('Docker'), '分类可与标签关键词组合搜索');
+    tagFilter.value = ''; tagFilter.dispatchEvent(new Event('change'));
+    libraryQuery.value = ''; libraryQuery.dispatchEvent(new Event('input'));
     $('settings-page').querySelector(`[aria-label="编辑 ${builtinDisk.name}"]`).click(); await tick();
     const commandForm = $('settings-page').querySelector('form');
     commandForm.querySelector('input[type="text"]').value = '定制磁盘空间';
@@ -331,6 +341,11 @@
       $('settings-page').querySelector('[aria-label="独立执行 磁盘巡检"]'), '命令库保留单行填入与独立执行两个入口');
     findButton($('settings-page'),'新建命令').click(); await tick();
     assert($('settings-page').textContent.includes('命令文本') && !dialog.open, '命令编辑直接在设置页面进行');
+    const commandEditor = $('settings-page').querySelector('textarea');
+    commandEditor.value = 'ps -p 42'; commandEditor.setSelectionRange(6,8);
+    findButton($('settings-page'),'进程 ID').click();
+    assert(commandEditor.value === 'ps -p {{pid}}' && $('settings-page').querySelectorAll('.command-parameters button').length === 9,
+      '编辑器能在选区插入参数并提供九种参数');
     openSettings('groups'); await tick();
     findButton($('settings-page'),'新建分组').click(); await tick();
     assert($('settings-page').textContent.includes('上级分组') && !dialog.open, '分组编辑直接在设置页面进行');
@@ -611,6 +626,25 @@
     const multiSearch = dialog.querySelector('input'); multiSearch.value = '服务检查'; multiSearch.dispatchEvent(new Event('input'));
     assert(dialog.querySelectorAll('.palette-choice').length === 1 && dialog.querySelector('.palette-choice').textContent.startsWith('独立执行'), '多行命令保留独立执行预览');
     dialog.close(); await multi;
+    const parameterized = openPalette('commands'); await tick();
+    const quickFilter = dialog.querySelector('.command-filter select');
+    quickFilter.value = '网络与端口'; quickFilter.dispatchEvent(new Event('change'));
+    assert(dialog.querySelectorAll('.palette-choice').length === 5, '快捷命令按标签同时筛选置顶和其他命令');
+    [...dialog.querySelectorAll('.palette-choice')].find(b => b.textContent.includes('指定端口占用')).click();
+    await tick();
+    const portField = dialog.querySelector('input[type="number"]');
+    portField.value = '65536'; portField.dispatchEvent(new Event('input'));
+    assert(!portField.validity.valid && dialog.querySelector('.command-preview').textContent.includes('65535'), '端口超出范围会阻止提交并提示');
+    portField.value = '8080'; portField.dispatchEvent(new Event('input'));
+    const portCommand = "ss -lntup 'sport = :8080'";
+    assert(dialog.querySelector('.command-preview').textContent === portCommand, '实时预览端口过滤条件');
+    findButton(dialog, '填入终端').click(); await parameterized;
+    assert(previewCalls.at(-1)[0] === 'input' && previewCalls.at(-1)[1].data === portCommand, '参数命令与预览一致且不追加回车');
+    const dockerLogs = useLibraryCommand(production, previewSnippets.find(s => s.builtin === 'docker-logs'));
+    const containerInput = dialog.querySelector('input[type="text"]');
+    containerInput.value = 'test_1'; containerInput.dispatchEvent(new Event('input'));
+    assert(dialog.querySelector('.command-preview').textContent === "docker logs --tail 200 -f 'test_1'", '容器日志默认 200 行并正确引用容器名');
+    dialog.close(); await dockerLogs;
     const beforeShortcut = tabs.size;
     {
       const listHistory = api.history.list;
@@ -1191,6 +1225,34 @@
       assert(hostMenu.panel.querySelectorAll('button').length === 1 && hostMenu.panel.querySelector('[aria-keyshortcuts]'),
         '空白右键只有清屏，过期查询不会改动新菜单');
       closeHostMenu(); api.files.inspect = originalInspect;
+
+      const promptText = '-bash-4.2# ';
+      production.rendering.write('\r\n' + 'history\r\n'.repeat(production.terminal.rows + 2) + '\x1b[32m' + promptText + '\x1b[0m');
+      production.surface.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
+      hostMenu.panel.querySelector('[aria-keyshortcuts]').click();
+      await write(production, 'ls');
+      const current = production.terminal.buffer.active;
+      assert(current.baseY === 0 && current.cursorY === 0 && current.cursorX === promptText.length + 2 &&
+        current.getLine(0).getCell(0).getFgColor() === 2 && lines(production).trim() === promptText + 'ls' &&
+        inputCount() === before, '右键清屏保留刚解析的 Bash 提示符、颜色与光标，后续输入接在提示符之后');
+      const clearKey = () => production.terminal.textarea.dispatchEvent(new KeyboardEvent('keydown', {key:'K', shiftKey:true,
+        [keyboard.isMac ? 'metaKey' : 'ctrlKey']:true, bubbles:true, cancelable:true}));
+      const draft = 'echo ' + 'x'.repeat(production.terminal.cols);
+      production.terminal.input(draft, true);
+      const sentBeforeClear = inputCount();
+      await write(production, '\r\n' + promptText + draft + '\x1b[2D');
+      const column = current.cursorX;
+      clearKey();
+      await write(production, '\x1b[0m');
+      assert(current.cursorY === 1 && current.cursorX === column && current.baseY === 0 &&
+        lines(production).replaceAll('\n','') === promptText + draft && inputCount() === sentBeforeClear &&
+        !production.paths.emptyPrompt && !production.paths.visiblePrompt, '快捷键清屏保留折行草稿和编辑位置，不提交或误判为空提示符');
+      production.terminal.input('\r', true);
+      await write(production, '\r\n[ops@api ~]$ ');
+      clearKey(); clearKey();
+      await write(production, '\x1b[0m');
+      assert(lines(production).trim() === '[ops@api ~]$' && current.cursorX === '[ops@api ~]$ '.length &&
+        lines(staging).includes('OTHER-PANE') && inputCount() === sentBeforeClear + 1, '重复清屏保留普通用户提示符且不影响其他窗格');
     }
     const connectCount = previewCalls.filter(([type]) => type === 'connect').length;
     splitGrip.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));

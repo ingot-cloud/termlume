@@ -6,6 +6,22 @@
   let writing = false;
   let disposed = false;
 
+  function clearInputHistory() {
+    const buffer = terminal.buffer.active;
+    const row = buffer.baseY + buffer.cursorY;
+    if (!buffer.getLine(row)?.isWrapped && !buffer.getLine(row + 1)?.isWrapped) {
+      // xterm moves the cursor row itself, preserving styled cells and the edit position.
+      terminal.clear();
+      return;
+    }
+    // clear() keeps only one physical row. Scroll the whole wrapped input to
+    // the top instead, without replaying any of the remote text as control data.
+    let first = buffer.cursorY;
+    while (first > 0 && buffer.getLine(buffer.baseY + first)?.isWrapped) first--;
+    if (buffer.getLine(buffer.baseY + first)?.isWrapped) return; // Input extends into scrollback.
+    return (first ? `\x1b[${first}S\x1b[${first}A` : '') + '\x1b[3J';
+  }
+
   // xterm 6 parses write() asynchronously. A fit between write() and its
   // callback would parse the previous Vim frame using the new row/column count.
   function drain() {
@@ -18,6 +34,12 @@
         if (operation.type === 'clear') {
           if (terminal.buffer.active.type !== 'normal' || terminal.modes.mouseTrackingMode !== 'none') continue;
           terminal.clearSelection();
+          // Inspect the prompt only after all earlier SSH frames have been parsed.
+          operation.data = operation.keepInput?.() ? clearInputHistory() : '\x1b[2J\x1b[3J\x1b[H';
+          if (!operation.data) {
+            operation.done?.();
+            continue;
+          }
         }
         writing = true;
         terminal.write(operation.data, () => {
@@ -35,10 +57,9 @@
       queue.push({ type: 'write', data, done });
       drain();
     },
-    clear(done) {
+    clear(done, keepInput) {
       if (disposed) return;
-      // Erase the display and scrollback, then home the cursor between SSH frames.
-      queue.push({ type: 'clear', data: '\x1b[2J\x1b[3J\x1b[H', done });
+      queue.push({ type: 'clear', done, keepInput });
       drain();
     },
     fit() {

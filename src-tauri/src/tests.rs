@@ -3245,12 +3245,46 @@ async fn layouts_keep_four_panes_and_both_ratios_across_restore() {
     assert_eq!(reopened[1], saved);
 }
 
+#[test]
+fn command_parameters_are_checked_and_quoted_once() {
+    let values = json!({
+        "lines":200, "port":8080, "limit":10, "pid":12345,
+        "path":"/tmp/test.log", "service":"sshd", "directory":"./日志 ' {{pid}}",
+        "keyword":"don't $(echo x)", "container":"my-app_1"
+    });
+    let defaults = assets::default_snippets();
+    for snippet in &defaults {
+        let rendered = snippet.rendered(&values).unwrap();
+        match snippet.builtin.as_deref().unwrap() {
+            "port" => assert_eq!(rendered, "ss -lntup 'sport = :8080'"),
+            "docker-logs" => assert_eq!(rendered, "docker logs --tail 200 -f 'my-app_1'"),
+            "directory" => assert_eq!(rendered, r"du -h --max-depth=1 -- './日志 '\'' {{pid}}' | sort -hr"),
+            _ => {}
+        }
+    }
+    let template = |command: &str| assets::Snippet { command: command.into(), ..Default::default() };
+    assert_eq!(
+        template("ps -p {{pid}} | grep -F -- {{keyword}} # {{.Names}}").rendered(&values).unwrap(),
+        r"ps -p 12345 | grep -F -- 'don'\''t $(echo x)' # {{.Names}}"
+    );
+    for (key, invalid) in [
+        ("pid", json!(0)), ("port", json!(65536)), ("port", json!("80; id")),
+        ("limit", json!(10001)), ("limit", json!(1.1)), ("directory", json!("-delete")),
+        ("container", json!("--help")), ("container", json!("a b")),
+        ("keyword", json!("a\nb")), ("keyword", json!("  ")),
+    ] {
+        let snippet = template(&format!("{{{{{key}}}}}"));
+        assert!(snippet.rendered(&json!({(key):invalid})).is_err(), "{key}");
+        assert!(snippet.rendered(&Value::Null).is_err());
+    }
+}
+
 #[tokio::test]
 async fn editable_builtins_pins_order_and_parameters_survive_restart_and_sync() {
     let home = tempfile::tempdir().unwrap();
     let (profile, ws) = make_workspace(home.path(), None);
     let original = call(&ws, "snippets:list", Value::Null).await;
-    assert_eq!(original.as_array().unwrap().len(), 4);
+    assert_eq!(original.as_array().unwrap().len(), 31);
     assert!(ws.store.lock().unwrap().data().unwrap().snippets.is_empty());
     let mut legacy = Data::default();
     let mut legacy_builtin: assets::Snippet = serde_json::from_value(original[0].clone()).unwrap();

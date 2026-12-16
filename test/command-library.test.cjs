@@ -20,9 +20,37 @@ test('editable command parameters remain single quoted arguments and are replace
 });
 
 test('all built-in command templates can be edited and rendered with host parameters', () => {
-  assert.equal(new Set(defaults.map(s=>s.id)).size, 4);
-  assert(defaults.some(s=>s.pinned));
+  assert.equal(defaults.length, 31);
+  assert.equal(new Set(defaults.map(s=>s.id)).size, 31);
+  assert.equal(new Set(defaults.map(s=>s.builtin)).size, 31);
+  assert.equal(new Set(defaults.map(s=>s.tags[0])).size, 6);
+  assert.equal(defaults.filter(s=>s.tags[0]==='Docker').length, 6);
+  assert.deepEqual(sorted(defaults).filter(s=>s.pinned).map(s=>s.builtin),
+    ['disk','directory','ports','port','java','services','cpu-top','memory-top']);
   for(const snippet of defaults) {
-    assert(!render(snippet.command,{path:'/var/log/测试.log',service:'sshd.service',lines:100}).includes('{{'));
+    const command = render(snippet.command, {
+      path:'/var/log/测试.log',service:'sshd.service',lines:100,directory:'.',port:8080,container:'web_1',limit:10
+    });
+    assert(!/\{\{|[\r\n]/.test(command));
+    assert(!/\bsudo\b/.test(command));
   }
+});
+
+test('command arguments are bounded, quoted once and preserve unrelated templates', () => {
+  assert.deepEqual(parameters('{{port}} {{pid}} {{keyword}} {{port}} {{container}} {{directory}} {{limit}}'),
+    ['port','pid','keyword','container','directory','limit']);
+  const preset = (builtin, values) => render(defaults.find(s=>s.builtin===builtin).command, values);
+  assert.equal(preset('port', {port:65535}), "ss -lntup 'sport = :65535'");
+  assert.equal(preset('docker-logs', {container:'api.v2-backend_1',lines:200}), "docker logs --tail 200 -f 'api.v2-backend_1'");
+  assert.equal(preset('directory', {directory:"./工作 区 ' {{port}}"}), "du -h --max-depth=1 -- './工作 区 '\\'' {{port}}' | sort -hr");
+  assert.equal(render('ps -p {{pid}} | grep -F -- {{keyword}} # {{.Names}}', {pid:42,keyword:"don't $(echo x)"}),
+    "ps -p 42 | grep -F -- 'don'\\''t $(echo x)' # {{.Names}}");
+  for (const [key, invalid] of Object.entries({
+    pid:[0,-1,2147483648], port:[0,65536,1.1,'80; id'], limit:[0,10001,'1'],
+    directory:['-delete','/bad\npath','/大'.repeat(1100)], container:['--help','a b','a;id','a'.repeat(256)],
+    keyword:['  ','a\nb','a\u0085b']
+  })) {
+    for (const value of [undefined, ...invalid]) assert.throws(()=>render(`{{${key}}}`,{[key]:value}));
+  }
+  assert.throws(()=>render('{{keyword}}'.repeat(5),{keyword:'a'.repeat(4096)}), /16384/);
 });

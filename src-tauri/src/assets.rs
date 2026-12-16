@@ -524,40 +524,70 @@ pub fn command_text(value: &str) -> Result<String, String> {
     }
     Ok(value.replace("\r\n", "\n"))
 }
+fn snippet_parameter(key: &str, values: &Value) -> Result<String, String> {
+    let numeric = match key {
+        "lines" => Some(("行数", 10000)),
+        "limit" => Some(("显示数量", 10000)),
+        "port" => Some(("端口号", 65535)),
+        "pid" => Some(("进程 ID", i32::MAX as u64)),
+        _ => None,
+    };
+    if let Some((label, max)) = numeric {
+        return values[key]
+            .as_u64()
+            .filter(|n| (1..=max).contains(n))
+            .map(|n| n.to_string())
+            .ok_or_else(|| format!("{label}须在 1 至 {max} 之间。"));
+    }
+
+    let value = values[key].as_str().unwrap_or("");
+    match key {
+        "path" => {
+            crate::ssh::remote_path(value)?;
+        }
+        "service" => {
+            crate::ssh::command_for("journal", value, 100)?;
+        }
+        "container" => {
+            if value.len() > 255
+                || !value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            {
+                return Err("请输入有效的容器名称或 ID。".into());
+            }
+        }
+        "directory" | "keyword" => {
+            if value.trim().is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+                return Err("请输入有效的目录或关键词。".into());
+            }
+            if key == "directory"
+                && !matches!(value, "." | "..")
+                && !value.starts_with('/')
+                && !value.starts_with("./")
+                && !value.starts_with("../")
+            {
+                return Err("请输入绝对路径，或以 . 或 .. 开头的相对路径（如 ./logs）。".into());
+            }
+        }
+        _ => return Err("未知命令参数。".into()),
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
 impl Snippet {
     pub fn rendered(&self, values: &Value) -> Result<String, String> {
-        let pattern = regex::Regex::new(r"\{\{(path|service|lines)\}\}").unwrap();
-        let mut error = None;
-        let command = pattern
-            .replace_all(&self.command, |capture: &regex::Captures<'_>| {
-                let key = &capture[1];
-                let result = if key == "lines" {
-                    values[key]
-                        .as_u64()
-                        .filter(|n| (1..=10000).contains(n))
-                        .map(|n| n.to_string())
-                        .ok_or_else(|| "行数须在 1 至 10000 之间。".to_string())
-                } else {
-                    let value = values[key].as_str().unwrap_or("");
-                    let valid = if key == "path" {
-                        crate::ssh::remote_path(value).map(|_| ())
-                    } else {
-                        crate::ssh::command_for("journal", value, 100).map(|_| ())
-                    };
-                    valid.map(|_| format!("'{}'", value.replace('\'', "'\\''")))
-                };
-                match result {
-                    Ok(value) => value,
-                    Err(message) => {
-                        error = Some(message);
-                        String::new()
-                    }
-                }
-            })
-            .into_owned();
-        if let Some(error) = error {
-            return Err(error);
+        static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\{\{(path|service|lines|port|pid|keyword|directory|container|limit)\}\}").unwrap()
+        });
+        let mut command = String::new();
+        let mut end = 0;
+        for capture in PATTERN.captures_iter(&self.command) {
+            let token = capture.get(0).unwrap();
+            command.push_str(&self.command[end..token.start()]);
+            command.push_str(&snippet_parameter(&capture[1], values)?);
+            end = token.end();
         }
+        command.push_str(&self.command[end..]);
         command_text(&command)
     }
 

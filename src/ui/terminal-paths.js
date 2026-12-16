@@ -197,6 +197,11 @@
       },
       get directory() { return reported; },
       get uploadDirectory() { return freshDirectory && ordinaryBuffer() ? reported : undefined; },
+      get keepInputOnClear() {
+        // These visual hints must never authorize sending a command to the shell.
+        return isReady() && ordinaryBuffer() && Boolean(hasInput || terminal.modes.bracketedPasteMode ||
+          this.emptyPrompt || this.visiblePrompt);
+      },
       get emptyPrompt() {
         const { baseY, cursorY, cursorX } = terminal.buffer.active;
         return ordinaryBuffer() && prompt?.line === baseY + cursorY && prompt.column === cursorX ? prompt : undefined;

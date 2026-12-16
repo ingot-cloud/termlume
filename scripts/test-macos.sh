@@ -36,7 +36,7 @@ AuthorizedKeysFile $fixture/authorized_keys
 StrictModes no
 UsePAM no
 AcceptEnv LC_CTYPE
-SetEnv LANG=C
+SetEnv LANG=C ZDOTDIR=$fixture
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no

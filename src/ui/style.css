@@ -917,9 +917,23 @@ textarea { min-width:0;width:100%;resize:vertical;color:var(--text);background:v
 .palette-group { margin: 10px 6px 4px; color: var(--muted); font-size: 11px; font-weight: 500; }
 .palette-target { margin: 0; font-size: 12px; }
 .command-library-help { font-size: 12px; }
+.command-toolbar { display: flex; align-items: center; gap: 8px; }
+.command-toolbar input[type="search"] { flex: 1; min-width: 0; }
+.command-filter { flex: 0 1 132px; max-width: 34%; }
+.command-tags, .command-parameters { display: flex; gap: 5px; flex-wrap: wrap; }
+.command-tags:empty { height: 0; }
+.command-tags span { padding: 2px 6px; border-radius: 4px; color: var(--muted); background: var(--raise); font-size: 11px; overflow-wrap: anywhere; }
+.command-tags span:first-child { color: var(--accent); background: var(--accent-soft); }
+.command-parameter-editor { display: grid; gap: 8px; font-size: 12px; }
+.command-parameters button { min-height: 28px; padding: 3px 8px; font-size: 12px; }
+@media (max-width: 700px) {
+  .command-toolbar.settings-list-toolbar { flex-wrap: wrap; }
+  .command-toolbar.settings-list-toolbar input[type="search"] { flex-basis: 100%; }
+  .command-toolbar.settings-list-toolbar .command-filter { max-width: none; flex: 1; }
+}
 .command-library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--resource-card-min)), 1fr)); gap: 10px; }
 .command-library-empty { grid-column: 1 / -1; }
-.command-library-card { min-width: 0; padding: 10px 12px 12px; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--bar); }
+.command-library-card { min-width: 0; padding: 10px 12px 12px; display: grid; grid-template-rows: auto 1fr auto auto; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--bar); }
 .command-library-heading { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .command-library-heading strong { min-width: 0; }
 .command-badge { flex: none; padding: 1px 6px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; font-size: 10px; }
