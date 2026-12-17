@@ -283,6 +283,19 @@
     assert($('settings-page').firstElementChild.matches('.settings-form') &&
       !$('settings-page').querySelector('.settings-inline-actions'), '偏好页面移除整个空标题区域，直接显示配置');
     const preferenceForm=$('settings-page').querySelector('form');
+    const [smartNewline, suggestions, tabAccepts] = preferenceForm.querySelectorAll('input[type="checkbox"]');
+    assert(smartNewline.checked && suggestions.checked && tabAccepts.checked, '旧偏好默认启用智能换行、命令建议与 Tab 采纳');
+    smartNewline.click(); suggestions.click();
+    assert(tabAccepts.disabled && tabAccepts.checked, '关闭建议时禁用 Tab 选项，保留原选择');
+    preferenceForm.requestSubmit(); await tick();
+    assert(previewPreferences.smartPromptNewline === false && previewPreferences.commandSuggestions === false,
+      '智能换行与命令建议可以关闭');
+    smartNewline.click(); suggestions.click();
+    tabAccepts.click();
+    preferenceForm.requestSubmit(); await tick();
+    assert(previewPreferences.commandSuggestions && previewPreferences.tabAcceptsSuggestion === false,
+      '可以保留命令建议并单独关闭 Tab 采纳');
+    tabAccepts.click();
     const fontPicker = preferenceForm.querySelector('[role="combobox"][aria-label="终端字体"]');
     assert(fontPicker?.textContent.includes('当前设置（Menlo, monospace）'), '终端字体下拉保留已有的字体设置');
     fontPicker.click();
@@ -294,6 +307,58 @@
     assert($('settings-page').textContent.includes('已保存。') && !dialog.open, '偏好直接在页面保存并显示结果');
     assert(previewPreferences.fontFamily === '"Menlo", monospace' && production.terminal.options.fontFamily === previewPreferences.fontFamily,
       '所选字体保存后应用到已打开的终端');
+    {
+      selectTab(production); await tick();
+      const {terminal, rendering, surface} = production;
+      const prompt = '[ops@api ~]$ ';
+      const write = data => new Promise(resolve => rendering.write(new TextEncoder().encode(data), resolve));
+      const sent = () => previewCalls.filter(([name]) => name === 'input').map(([,v]) => v.data);
+      await write('\r\n' + prompt);
+      terminal.input('docker logs web', true);
+      await write('docker logs web');
+      terminal.input('\r', true);
+      await write('\r\nok' + prompt);
+      const buffer = terminal.buffer.active;
+      assert(buffer.getLine(buffer.baseY + buffer.cursorY).translateToString(true) === prompt &&
+        buffer.getLine(buffer.baseY + buffer.cursorY - 1).translateToString(true) === 'ok', '智能换行只移动重复出现的提示符');
+      terminal.input('do', true);
+      await write('do'); await tick();
+      const hint = surface.querySelector('.terminal-suggestion');
+      assert(!hint.hidden && hint.textContent === 'cker logs web' && sent().at(-1) === 'do' &&
+        !buffer.getLine(buffer.baseY + buffer.cursorY).translateToString(true).includes('docker'),
+        '历史建议显示在光标后，不写入终端缓冲区或发送到远端');
+      const keydown = (key, keyCode, extra = {}) => {
+        const before = sent().length;
+        terminal.textarea.dispatchEvent(new KeyboardEvent('keydown', {key, keyCode, bubbles:true, cancelable:true, ...extra}));
+        return sent().slice(before);
+      };
+      const prefix = async () => {
+        terminal.input('\x03', true);
+        await write('^C\r\n' + prompt);
+        terminal.input('gi', true);
+        await write('gi'); await tick();
+        assert(!hint.hidden && hint.textContent === 't status', '行尾显示常用命令建议');
+      };
+      const accepted = keydown('Tab', 9);
+      assert(hint.hidden && accepted.length === 1 && accepted[0] === 'cker logs web', 'Tab 只填入可见历史建议，不执行');
+      await prefix();
+      assert(!keydown('Escape', 27).length && hint.hidden, '有建议时 Esc 隐藏提示且不发送远端按键');
+      terminal.refresh(0, terminal.rows - 1); await tick();
+      assert(hint.hidden && keydown('Tab', 9).join('') === '\t', '重绘不恢复已隐藏的建议，Tab 交给远端');
+      await prefix();
+      assert(keydown('Enter', 13).join('') === '\r' && hint.hidden, '回车只提交原输入，不采纳建议');
+      await prefix();
+      assert(keydown('Tab', 9, {shiftKey:true}).join('') === '\x1b[Z', 'Shift+Tab 交给远端');
+      await prefix();
+      uiPreferences.tabAcceptsSuggestion = false;
+      assert(keydown('Tab', 9).join('') === '\t', '关闭 Tab 采纳时有可见建议也使用远端补全');
+      await prefix();
+      assert(keydown('ArrowRight', 39).join('') === 't status' && hint.hidden, '关闭 Tab 采纳后右方向键仍可填入');
+      uiPreferences.tabAcceptsSuggestion = true;
+      terminal.input('\x03', true);
+      await write('^C\r\n' + prompt);
+      assert(keydown('Escape', 27).join('') === '\x1b', '没有可见建议时 Esc 仍由远端处理');
+    }
     selectTab(production); $('library-button').click(); await tick();
     assert(workspace.dataset.view === 'settings' && !dialog.open, '切回工作台恢复设置页面，不自动切换主机页');
     openSettings('snippets'); await tick();

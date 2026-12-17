@@ -18,6 +18,7 @@ const assets = {
   'shortcuts.js': 'src/ui/shortcuts.js',
   'terminal-paths.js': 'src/ui/terminal-paths.js',
   'terminal-rendering.js': 'src/ui/terminal-rendering.js',
+  'shell-assist.js': 'src/ui/shell-assist.js',
   'bridge.js': 'src/ui/tauri-bridge.js',
   'xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js',
   'xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',

@@ -1,7 +1,7 @@
 (function(root, create) {
   if (typeof module === 'object' && module.exports) module.exports = create;
   else root.createTerminalRendering = create;
-})(typeof window !== 'undefined' ? window : globalThis, (terminal, fit) => {
+})(typeof window !== 'undefined' ? window : globalThis, (terminal, fit, shell) => {
   const queue = [];
   let writing = false;
   let disposed = false;
@@ -42,10 +42,17 @@
           }
         }
         writing = true;
-        terminal.write(operation.data, () => {
+        const finish = () => {
           writing = false;
           try { if (!disposed || operation.type === 'write') operation.done?.(); }
           finally { drain(); }
+        };
+        terminal.write(operation.data, () => {
+          // A local prompt adjustment belongs to the parsed frame. Resize and
+          // the next SSH acknowledgement must wait for both writes.
+          const adjustment = !disposed && operation.type === 'write' && shell?.parsed(operation.data);
+          if (adjustment) terminal.write(adjustment, finish);
+          else finish();
         });
       }
     }

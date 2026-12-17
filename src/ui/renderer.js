@@ -63,7 +63,8 @@ let cancelledTabPointer;
 let quickConnectFilters;
 let sessionFilters;
 const defaultTerminalFont = 'SFMono-Regular, Menlo, monospace';
-let uiPreferences={theme:"dark",terminalTheme:"dark",fontFamily:defaultTerminalFont,fontSize:14,recordCommands:false};
+let uiPreferences={theme:"dark",terminalTheme:"dark",fontFamily:defaultTerminalFont,fontSize:14,recordCommands:false,
+  smartPromptNewline:true,commandSuggestions:true,tabAcceptsSuggestion:true};
 let viewPreferencesMigration;
 let viewPreferencesSave = Promise.resolve();
 const recordingSessions=new Set();
@@ -580,6 +581,7 @@ function applyVaultState(state) {
     workspace.dataset.serverInfo = 'closed';
     for (const tab of tabs.values()) {
       tab.cancelCredential?.();
+      tab.assist?.reset();
       tab.pendingTransfer = undefined;
       tab.serverInfo = tab.networkHistory = tab.resourceHistory = tab.diskHistory = undefined;
       tab.dockerContainers = undefined;
@@ -1799,6 +1801,7 @@ function applyTerminalPreferences(tab) {
   const theme = terminalThemeFor(tab.host);
   tab.view.style.setProperty('--terminal-background', theme.background);
   tab.terminal.options.theme = theme;
+  if (!uiPreferences.commandSuggestions) tab.assist?.reset();
   tab.dockerHighlight?.update();
 }
 function applyPreferences(fonts = false) {
@@ -1869,17 +1872,33 @@ async function editPreferences(page) {
   size.max = 32;
   const history = input('', 'checkbox');
   history.checked = preferences.recordCommands;
+  const newline = input('', 'checkbox');
+  newline.checked = preferences.smartPromptNewline !== false;
+  const suggestions = input('', 'checkbox');
+  suggestions.checked = preferences.commandSuggestions !== false;
+  const tabAccepts = input('', 'checkbox');
+  tabAccepts.checked = preferences.tabAcceptsSuggestion !== false;
+  tabAccepts.disabled = !suggestions.checked;
+  suggestions.addEventListener('change', () => { tabAccepts.disabled = !suggestions.checked; });
   await ask('界面与终端偏好', [
     field('应用主题', selectControl(theme, '应用主题')),
     field('终端配色', selectControl(terminal, '终端配色')),
     field('终端字体', selectControl(family, '终端字体')),
     field('默认字号（9–32）', size),
+    node('label', 'checkbox-row', newline, '智能换行'),
+    node('p', 'muted', '命令输出末尾没有换行时，让识别到的 Shell 提示符另起一行。'),
+    node('label', 'checkbox-row', suggestions, '命令建议与补全'),
+    node('p', 'muted', '建议来自当前会话已回显的命令和常用命令。按 → 填入，按 Esc 隐藏。回车只执行已输入的内容。'),
+    node('label', 'checkbox-row', tabAccepts, '使用 Tab 采纳命令建议'),
+    node('p', 'muted', '没有可见建议或关闭此选项时，Tab 交给远端补全。'),
     node('label', 'checkbox-row', history, '保存通过独立通道执行的命令历史'),
-    node('p', 'muted', '主题、字体字号及主机视图和排序偏好会加入加密备份与 Git 同步。命令历史和记录开关仅留在本机；不采集任意终端键入和密码提示中的输入。')
+    node('p', 'muted', '以上开关和命令历史仅保存在本机。主题、字体字号、主机视图和排序偏好会加入加密备份与 Git 同步。')
   ], '保存偏好', async () => {
     uiPreferences = await api.preferences.save({
       theme: theme.value, terminalTheme: terminal.value, fontFamily: family.value,
-      fontSize: Number(size.value), recordCommands: history.checked
+      fontSize: Number(size.value), recordCommands: history.checked,
+      smartPromptNewline: newline.checked, commandSuggestions: suggestions.checked,
+      tabAcceptsSuggestion: tabAccepts.checked
     });
     applyPreferences(true);
     return uiPreferences;
@@ -4019,6 +4038,68 @@ async function importHosts(csv=false) {
   }
 }
 
+function attachShellAssist(tab, terminal, surface) {
+  const shell = createShellAssist(terminal, () => uiPreferences, () => readySession(tab));
+  const screen = surface.querySelector('.xterm-screen');
+  const hint = node('span', 'terminal-suggestion');
+  hint.setAttribute('aria-hidden', 'true');
+  hint.hidden = true;
+  screen.append(hint);
+  let composing = false;
+  function hide() {
+    if (hint.hidden) return;
+    hint.hidden = true;
+    hint.textContent = '';
+  }
+  function candidate() {
+    if (active !== tab || composing || document.activeElement !== terminal.textarea ||
+        tab.pendingAcks?.size || !uiPreferences.commandSuggestions) return;
+    const suffix = shell.suggestion();
+    if (!suffix || !screen.clientWidth) return;
+    // Never accept text the user cannot see, including a clipped suffix.
+    const width = [...suffix].reduce((n, ch) => n + (ch.codePointAt(0) < 128 ? 1 : 2), 0);
+    if (terminal.buffer.active.cursorX + width < terminal.cols) return suffix;
+  }
+  function refresh() {
+    const suffix = candidate();
+    if (!suffix) return hide();
+    const buffer = terminal.buffer.active;
+    const cellHeight = screen.clientHeight / terminal.rows;
+    Object.assign(hint.style, {
+      left: buffer.cursorX * 100 / terminal.cols + '%', top: buffer.cursorY * 100 / terminal.rows + '%',
+      fontFamily: terminal.options.fontFamily, fontSize: terminal.options.fontSize + 'px',
+      lineHeight: cellHeight + 'px', color: terminal.options.theme.foreground
+    });
+    hint.textContent = suffix;
+    hint.hidden = false;
+    if (hint.offsetLeft + hint.offsetWidth > screen.clientWidth) hide();
+  }
+  terminal.onRender(refresh);
+  terminal.onScroll(hide);
+  terminal.onResize(hide);
+  terminal.onSelectionChange(hide);
+  terminal.textarea.addEventListener('blur', hide);
+  terminal.textarea.addEventListener('focus', refresh);
+  terminal.textarea.addEventListener('compositionstart', () => { composing = true; hide(); });
+  terminal.textarea.addEventListener('compositionend', () => { composing = false; });
+  return {
+    parsed: shell.parsed,
+    reset() { hide(); shell.reset(); },
+    input(data) { hide(); shell.input(data); },
+    handleKey(event) {
+      if (hint.hidden || event.type !== 'keydown' || event.repeat ||
+          event.isComposing || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
+          event.defaultPrevented) return false;
+      const accept = event.key === 'ArrowRight' || (event.key === 'Tab' && uiPreferences.tabAcceptsSuggestion !== false);
+      if ((!accept && event.key !== 'Escape') || candidate() !== hint.textContent) return false;
+      event.preventDefault();
+      if (accept) terminal.paste(hint.textContent);
+      else { shell.dismiss(); hide(); }
+      return true;
+    }
+  };
+}
+
 function attachTerminal(tab) {
   const surface = node('div', 'terminal-surface');
   const view = node('div', 'terminal-view', surface);
@@ -4034,16 +4115,18 @@ function attachTerminal(tab) {
   terminal.loadAddon(fit);
   terminal.loadAddon(search);
   terminal.open(surface);
+  if (tab.kind === 'shell') tab.assist = attachShellAssist(tab, terminal, surface);
   const rendering = createTerminalRendering(terminal, () => {
     if (surface.clientWidth && surface.clientHeight) fit.fit();
-  });
+  }, tab.assist);
   const dockerHighlight = window.dockerTerminal.observe(terminal);
   const paths = terminalPaths.observe(terminal, (path, text, mayProbe) => {
     void openLinkedTerminalPath(tab, path, text, mayProbe).catch((error) => status(message(error)));
   }, () => {}, () => tab.kind === 'shell' && tab.status === 'ready');
   surface.addEventListener('contextmenu', event => openTerminalMenu(tab, event));
-  terminal.attachCustomKeyEventHandler(event => keyboard.terminalKey(event, terminal.hasSelection()));
+  terminal.attachCustomKeyEventHandler(event => !tab.assist?.handleKey(event) && keyboard.terminalKey(event, terminal.hasSelection()));
   terminal.onData((data) => {
+    tab.assist?.input(data);
     paths.invalidate(data);
     if (tab.status === 'ready') api.ssh.input({ id: tab.id, data });
   });
@@ -4882,6 +4965,7 @@ function removeTab(tab) {
   for (const acknowledge of tab.pendingAcks?.values() || []) acknowledge();
   tab.resizeObserver?.disconnect();
   tab.rendering?.dispose();
+  tab.assist?.reset();
   tab.dockerHighlight?.dispose();
   tab.terminal?.dispose();
   tab.view?.remove();
@@ -4902,6 +4986,7 @@ function removeTab(tab) {
 function updateSession(tab, next, detail = '') {
   tab.status = next;
   if (next !== 'ready') {
+    tab.assist?.reset();
     tab.serverInfo = tab.networkHistory = tab.resourceHistory = tab.diskHistory = undefined;
     tab.dockerContainers = undefined;
     tab.serverHistoryPaused = true;
@@ -5693,6 +5778,7 @@ function clearTerminalDisplay(tab) {
   if (!canClearTerminal(tab)) return;
   tab.search.clearDecorations();
   tab.rendering.clear(() => {
+    tab.assist?.reset();
     tab.paths.displayCleared();
     tab.terminal.scrollToBottom();
     if (active === tab) renderTerminalBottom();

@@ -3339,10 +3339,19 @@ async fn command_library_layouts_preferences_and_empty_workspace_guards() {
         .await
         .is_err());
     let preferences = call(&ws, "preferences:get", Value::Null).await;
+    assert_eq!(preferences["smartPromptNewline"], true);
+    assert_eq!(preferences["commandSuggestions"], true);
+    assert_eq!(preferences["tabAcceptsSuggestion"], true);
+    let mut previous = preferences.clone();
+    previous.as_object_mut().unwrap().remove("tabAcceptsSuggestion");
+    assert!(serde_json::from_value::<assets::Preferences>(previous).unwrap().tab_accepts_suggestion);
     let mut p = preferences.clone();
     p["theme"] = json!("light");
     p["terminalTheme"] = json!("light");
     p["fontSize"] = json!(18);
+    p["smartPromptNewline"] = json!(false);
+    p["commandSuggestions"] = json!(false);
+    p["tabAcceptsSuggestion"] = json!(false);
     p["recordCommands"] = json!(true);
     call(&ws, "preferences:save", p.clone()).await;
     let mut invalid = p.clone();
@@ -3354,6 +3363,9 @@ async fn command_library_layouts_preferences_and_empty_workspace_guards() {
     assert_eq!(json!(restored.snippets)[0], snippet);
     assert_eq!(json!(restored.layouts)[0], layout);
     assert_eq!(restored.preferences.font_size, 18);
+    assert!(restored.preferences.smart_prompt_newline);
+    assert!(restored.preferences.command_suggestions);
+    assert!(restored.preferences.tab_accepts_suggestion);
     assert!(!restored.preferences.record_commands);
     assert!(ws.store.lock().unwrap().ensure_empty().is_err());
     drop(ws);
@@ -3958,7 +3970,7 @@ async fn shared_preferences_round_trip_excludes_device_settings_and_activity() {
     source.git_settings.on_unlock=true;
     let rows=source.snapshot();
     let serialized=serde_json::to_string(&rows).unwrap();
-    for excluded in ["recordCommands","private-transfer-marker","private-history-marker","gitSettings","localSecrets","lockSettings"] { assert!(!serialized.contains(excluded),"{excluded}"); }
+    for excluded in ["recordCommands","smartPromptNewline","commandSuggestions","tabAcceptsSuggestion","private-transfer-marker","private-history-marker","gitSettings","localSecrets","lockSettings"] { assert!(!serialized.contains(excluded),"{excluded}"); }
     let mut target=Data::default();
     target.preferences.record_commands=true;
     target.transfer_history.push(json!({"name":"target-transfer"}));

@@ -343,6 +343,7 @@ code, kbd { font-family: SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .terminal-view { padding: 12px 10px 8px 14px; background: var(--terminal-background, var(--terminal)); }
 .terminal-surface, .terminal-surface .xterm { height: 100%; }
 .terminal-surface .xterm-viewport { background-color: var(--terminal-background, var(--terminal)); }
+.terminal-suggestion { position: absolute; z-index: 1; opacity: .58; white-space: pre; pointer-events: none; user-select: none; }
 .connection-page {
   position: absolute;
   inset: 0;

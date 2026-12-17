@@ -817,6 +817,9 @@ pub struct Preferences {
     pub terminal_theme: String,
     pub font_family: String,
     pub font_size: u16,
+    pub smart_prompt_newline: bool,
+    pub command_suggestions: bool,
+    pub tab_accepts_suggestion: bool,
     pub record_commands: bool,
 }
 impl Default for Preferences {
@@ -830,6 +833,9 @@ impl Default for Preferences {
             terminal_theme: "dark".into(),
             font_family: "SFMono-Regular, Menlo, monospace".into(),
             font_size: 14,
+            smart_prompt_newline: true,
+            command_suggestions: true,
+            tab_accepts_suggestion: true,
             record_commands: false,
         }
     }
