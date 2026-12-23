@@ -207,9 +207,10 @@ class WorkspaceSSH {
     session.channel?.setWindow(session.size.rows, session.size.cols, 0, 0);
   }
 
-  input(id, data) {
+  input(id, data, binary = false) {
     if (typeof data !== 'string' || data.length > 1_048_576) return;
-    this.sessions.get(id)?.channel?.write(data);
+    if (binary && /[^\x00-\xff]/.test(data)) return;
+    this.sessions.get(id)?.channel?.write(binary ? Buffer.from(data, 'latin1') : data);
   }
 
   disconnect(id) {

@@ -101,9 +101,13 @@
       production.connectionPage.querySelector('pre').textContent.includes('正在准备 SSH 连接'),
       '连接日志显示此前的连接阶段');
     const beforeReady = previewResizes.length;
+    const initialPty = previewCalls.findLast(([name, request]) => name === 'connect' && request.id === production.id)[1].dimensions;
     previewListener({ type: 'session', id: production.id, status: 'ready' });
     api.ssh.connect = connect;
     assert(production.connectionPage.hidden && !$('toolbar').hidden && !production.surface.inert, '连接成功后切入终端');
+    await tick();
+    assert(initialPty.rows === production.terminal.rows && initialPty.cols === production.terminal.cols,
+      '首次连接请求的 PTY 尺寸与工具栏出现后的终端一致');
     assert(previewResizes.slice(beforeReady).some(({ id, size }) =>
       id === production.id && size.cols === production.terminal.cols && size.rows === production.terminal.rows),
       'SSH 握手完成后同步已适配的终端行列数');

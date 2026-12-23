@@ -159,7 +159,7 @@ pub struct Connections {
     commands: Mutex<HashMap<Uuid, Arc<CommandJob>>>,
 }
 pub enum TerminalControl {
-    Input(String),
+    Input(Vec<u8>),
     Resize(Size),
 }
 
@@ -1076,7 +1076,7 @@ async fn run_session(
         while let Some(control) = input.recv().await {
             match control {
                 TerminalControl::Input(data) => {
-                    writer.data_bytes(data.into_bytes()).await.map_err(error)?
+                    writer.data_bytes(data).await.map_err(error)?
                 }
                 TerminalControl::Resize(size) => {
                     let (cols, rows) = size.dimensions();

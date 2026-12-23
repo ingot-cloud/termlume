@@ -4119,17 +4119,37 @@ function attachTerminal(tab) {
   const rendering = createTerminalRendering(terminal, () => {
     if (surface.clientWidth && surface.clientHeight) fit.fit();
   }, tab.assist);
+  if (tab.kind === 'shell') surface.addEventListener('wheel', event => {
+    if (!event.deltaY || !readySession(tab) || !terminal.element.contains(event.target)) return;
+    const attempt = tab.attempts;
+    if (!rendering.deferWheel(() => {
+      if (!readySession(tab, attempt) || view.hidden || surface.inert || workspace.dataset.view !== 'session') return;
+      // Let xterm encode the wheel using the newly parsed mode. Target its
+      // root directly, bypassing the old shell viewport during the switch.
+      if (terminal.buffer.active.type === 'alternate' || terminal.modes.mouseTrackingMode !== 'none') {
+        terminal.element.dispatchEvent(new WheelEvent('wheel', event));
+      }
+    })) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { capture: true, passive: false });
   const dockerHighlight = window.dockerTerminal.observe(terminal);
   const paths = terminalPaths.observe(terminal, (path, text, mayProbe) => {
     void openLinkedTerminalPath(tab, path, text, mayProbe).catch((error) => status(message(error)));
   }, () => {}, () => tab.kind === 'shell' && tab.status === 'ready');
   surface.addEventListener('contextmenu', event => openTerminalMenu(tab, event));
   terminal.attachCustomKeyEventHandler(event => !tab.assist?.handleKey(event) && keyboard.terminalKey(event, terminal.hasSelection()));
-  terminal.onData((data) => {
+  function sendInput(data, binary = false) {
     tab.assist?.input(data);
     paths.invalidate(data);
-    if (tab.status === 'ready') api.ssh.input({ id: tab.id, data });
-  });
+    const attempt = tab.attempts;
+    if (readySession(tab, attempt)) rendering.input(() => {
+      if (readySession(tab, attempt)) api.ssh.input({ id: tab.id, data, ...(binary && { binary }) });
+    });
+  }
+  terminal.onData(sendInput);
+  // Classic xterm mouse coordinates are single bytes, including above 0x7f.
+  terminal.onBinary(data => sendInput(data, true));
   terminal.onResize(() => syncTerminalSize(tab));
   for (const event of [terminal.onScroll, terminal.onWriteParsed]) event(() => {
     if (active === tab) renderTerminalBottom();
@@ -5001,8 +5021,6 @@ function updateSession(tab, next, detail = '') {
   }
   if (next === 'ready') {
     tab.connected = true;
-    // Resizes sent during the handshake may arrive before the remote PTY exists.
-    syncTerminalSize(tab);
     clearTimeout(tab.stableTimer);tab.stableTimer=setTimeout(()=>{tab.retryCount=0;},30000);
     if (!tab.temporary) {
       recent.set(tab.host.id, Date.now());
@@ -5023,6 +5041,12 @@ function updateSession(tab, next, detail = '') {
     renderTerminalBottom();
   }
   if (active === tab || origin() === tab || active?.layoutPeers?.includes(tab.id)) renderContext();
+  if (next === 'ready' && tab.kind === 'shell') {
+    // Fit after mounting the toolbar, including when its actions wrap. Resizes
+    // during the handshake may have arrived before the remote PTY existed.
+    if (tab.view.clientHeight) void tab.rendering.fit();
+    syncTerminalSize(tab);
+  }
   if (next === 'ready' && tab.pendingTransfer && active === tab && !dialog.open && !fileEditor.open) void continueTransferAction(tab);
   if (filesOpen && origin() === tab) renderFiles();
   if (origin() === tab) {

@@ -63,3 +63,53 @@ test('clear decides whether to retain the input row between parsed SSH frames', 
   rendering.clear(undefined, () => true);
   assert.equal(calls.length, count);
 });
+
+function pendingTerminal() {
+  const pending = [], sent = [];
+  const rendering = createRendering({ write(_data, done) { pending.push(done); } });
+  const input = key => rendering.input(() => sent.push(key));
+  return { rendering, input, sent, parse: () => pending.shift()() };
+}
+
+test('only pending wheel mode changes defer a wheel, including split SSH bytes', () => {
+  const { rendering, parse } = pendingTerminal();
+  const write = text => rendering.write(new TextEncoder().encode(text));
+  write('normal\x1b[32m redraw\x1b[0m');
+  assert.equal(rendering.deferWheel(assert.fail), false);
+  parse();
+  write('\x1b[?10');
+  parse();
+  write('49;1h');
+  let delivered = 0;
+  assert(rendering.deferWheel(() => delivered++));
+  assert.equal(delivered, 0);
+  parse();
+  assert.equal(delivered, 1);
+  write('\x1b[2;18r\x1b[2;1H\x1b[M');
+  assert.equal(rendering.deferWheel(assert.fail), false);
+  parse();
+});
+
+test('Vim receives wheel, key and second wheel in order before later output', () => {
+  const { rendering, parse, input, sent } = pendingTerminal();
+  rendering.write('\x1b[?1049h');
+  assert(rendering.deferWheel(() => input('down')));
+  input('x');
+  assert(rendering.deferWheel(() => input('up')));
+  rendering.write('\x1b[?1049l');
+  assert.deepEqual(sent, []);
+  parse();
+  assert.deepEqual(sent, ['down', 'x', 'up']);
+  parse();
+  assert.equal(rendering.deferWheel(assert.fail), false);
+});
+
+test('disposing a terminal drops deferred mouse and keyboard input', () => {
+  const { rendering, parse, input, sent } = pendingTerminal();
+  rendering.write('\x1b[?1000h\x1b[?1006h');
+  assert(rendering.deferWheel(() => input('wheel')));
+  input('x');
+  rendering.dispose();
+  parse();
+  assert.deepEqual(sent, []);
+});

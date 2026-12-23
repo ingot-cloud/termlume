@@ -221,6 +221,17 @@ fn id(value: &Value) -> Result<Uuid, String> {
 fn flag(value: &Value, name: &str) -> bool {
     value[name] == true
 }
+fn terminal_input(value: &Value) -> Result<Vec<u8>, String> {
+    let data = string(&value["data"])?;
+    if data.len() > 1_048_576 {
+        return Err("终端输入过长。".into());
+    }
+    if flag(value, "binary") {
+        // xterm's onBinary represents each byte as a single JS character.
+        return data.chars().map(|c| u8::try_from(c).map_err(error)).collect();
+    }
+    Ok(data.as_bytes().to_vec())
+}
 fn ensure_epoch(store: &Store, epoch: u64) -> Result<(), String> {
     if store.epoch != epoch || store.data.is_none() {
         return Err("保险库已锁定或变化，请重试。".into());
@@ -652,12 +663,9 @@ async fn dispatch(ws: &Workspace, name: &str, value: Value) -> Result<Value, Str
             }
         }
         "ssh:input" => {
-            let data = string(&value["data"])?;
-            if data.len() > 1_048_576 {
-                return Err("终端输入过长。".into());
-            }
+            let data = terminal_input(&value)?;
             ws.connections
-                .send(id(&value["id"])?, ssh::TerminalControl::Input(data.into()))
+                .send(id(&value["id"])?, ssh::TerminalControl::Input(data))
                 .await;
         }
         "ssh:resize" => {

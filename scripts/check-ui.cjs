@@ -1780,6 +1780,50 @@ async function main() {
     await js('void openHost(previewHosts[0])');
     await wait('active?.status === "ready"');
     await js('previewCalls.length = 0; active.terminal.focus()');
+    const routed = await js(String.raw`(async () => {
+      const {terminal,rendering} = active;
+      const screen = terminal.element.querySelector('.xterm-screen');
+      const rect = screen.getBoundingClientRect();
+      const wheel = deltaY => screen.dispatchEvent(new WheelEvent('wheel', {
+        bubbles:true, cancelable:true, deltaMode:1, deltaY,
+        clientX:rect.left+rect.width/2, clientY:rect.top+rect.height/2
+      }));
+      const frame = data => new Promise(done => rendering.write(new TextEncoder().encode(data), done));
+      const entry = frame('\x1b[?1049h\x1b[?1h');
+      wheel(1);
+      terminal.input('x', true);
+      wheel(-1);
+      await entry;
+      const classic = frame('\x1b[?1000h');
+      wheel(1);
+      await classic;
+      const sgr = frame('\x1b[?1006h');
+      wheel(-1);
+      await sgr;
+      await frame('\x1b[?1006l\x1b[?1000l\x1b[?1l\x1b[?1049l');
+      const result = previewCalls.filter(([type]) => type === 'input').map(([,v]) => [v.data,!!v.binary]);
+      previewCalls.length = 0;
+      return result;
+    })()`);
+    assert.deepEqual(routed.slice(0,3), [['\x1bOB',false],['x',false],['\x1bOA',false]]);
+    assert.equal(routed.length, 5);
+    assert.match(routed[3][0], /^\x1b\[Ma..$/);
+    assert.equal(routed[3][1], true);
+    assert.match(routed[4][0], /^\x1b\[<64;\d+;\d+M$/);
+    assert.equal(routed[4][1], false);
+    const wheelPoint = await js(String.raw`(async () => {
+      await new Promise(done => active.rendering.write('line\r\n'.repeat(150),done));
+      const rect = active.terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
+      return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+    })()`);
+    await tick();
+    await js("active.terminal.scrollToLine(60); window.addEventListener('wheel', () => active.rendering.write('redraw'), {capture:true, once:true})");
+    await tick();
+    await run('Input.dispatchMouseEvent', {type:'mouseWheel', ...wheelPoint, deltaX:0, deltaY:120});
+    await wait('active.terminal.buffer.active.viewportY > 60');
+    await js('active.terminal.scrollToBottom();active.terminal.clear()');
+    await tick();
+    console.log(`${platform}: PASS first Vim wheel and keyboard order, classic and SGR mouse, normal scrollback during redraw`);
     await key('k', 'KeyK', 75);
     assert(await js('dialog.open'));
     assert.equal(await js("previewCalls.filter(([type]) => type === 'input').length"), 0);

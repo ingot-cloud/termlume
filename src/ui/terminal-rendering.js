@@ -5,6 +5,18 @@
   const queue = [];
   let writing = false;
   let disposed = false;
+  let modeChanges = 0, wheels = 0, replaying = false;
+  let partialMode = '';
+
+  // Only delay wheels across DEC mode changes. A normal redraw must never
+  // replace a native scroll event or interfere with shell scrollback.
+  function changesWheelMode(data) {
+    if (!partialMode && !data.includes(typeof data === 'string' ? '\x1b' : 27)) return false;
+    const frame = partialMode + (typeof data === 'string' ? data : new TextDecoder().decode(data));
+    // A CSI sequence may be split across SSH packets.
+    partialMode = /\x1b(?:\[(?:\?[\d;]{0,64})?)?$/.exec(frame.slice(-67))?.[0] || '';
+    return /\x1b\[\?(?:\d+;)*(?:1|9|47|100[02356]|1016|104[79])(?:;\d+)*[hl]/.test(frame);
+  }
 
   function clearInputHistory() {
     const buffer = terminal.buffer.active;
@@ -27,7 +39,13 @@
   function drain() {
     while (!writing && !disposed && queue.length) {
       const operation = queue.shift();
-      if (operation.type === 'fit') {
+      if (operation.type === 'wheel') {
+        wheels--;
+        replaying = true;
+        try { operation.run(); } finally { replaying = false; }
+      } else if (operation.type === 'input') {
+        operation.run();
+      } else if (operation.type === 'fit') {
         fit();
         for (const resolve of operation.done) resolve();
       } else {
@@ -44,6 +62,7 @@
         writing = true;
         const finish = () => {
           writing = false;
+          if (operation.modeChange) modeChanges--;
           try { if (!disposed || operation.type === 'write') operation.done?.(); }
           finally { drain(); }
         };
@@ -61,8 +80,22 @@
   return {
     write(data, done) {
       if (disposed) { done?.(); return; }
-      queue.push({ type: 'write', data, done });
+      const modeChange = changesWheelMode(data);
+      if (modeChange) modeChanges++;
+      queue.push({ type: 'write', data, done, modeChange });
       drain();
+    },
+    deferWheel(run) {
+      if (disposed || replaying || !modeChanges) return false;
+      wheels++;
+      queue.push({ type: 'wheel', run });
+      return true;
+    },
+    input(run) {
+      if (disposed) return;
+      // A key typed after a pending wheel must reach Vim after that wheel.
+      if (wheels && !replaying) queue.push({ type: 'input', run });
+      else run();
     },
     clear(done, keepInput) {
       if (disposed) return;

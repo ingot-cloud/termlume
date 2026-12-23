@@ -2,6 +2,14 @@ use super::*;
 use tauri::ipc::InvokeResponseBody;
 use tokio::sync::mpsc;
 
+#[test]
+fn classic_mouse_reports_use_single_bytes_without_changing_utf8_input() {
+    let report = json!({"binary":true,"data":"\x1b[Ma\u{9a}!"});
+    assert_eq!(terminal_input(&report).unwrap(), b"\x1b[Ma\x9a!");
+    assert_eq!(terminal_input(&json!({"data":"中文"})).unwrap(), "中文".as_bytes());
+    assert!(terminal_input(&json!({"binary":true,"data":"中"})).is_err());
+}
+
 #[tokio::test]
 async fn sftp_places_are_local_to_each_host_and_survive_restart() {
     let home = tempfile::tempdir().unwrap();

@@ -787,7 +787,7 @@ function registerHandlers() {
   });
   handle('ssh:trust', ({ id, accepted }) => ssh.trust(id, accepted === true));
   handle('ssh:close', async (id) => { await transfers.cancelSession(id); ssh.disconnect(id); });
-  listen('ssh:input', ({ id, data }) => ssh.input(id, data));
+  listen('ssh:input', ({ id, data, binary }) => ssh.input(id, data, binary));
   listen('ssh:resize', ({ id, size }) => ssh.resize(id, size));
   listen('ssh:ack', (id) => ssh.acknowledge(id));
   handle('ssh:directory', (id) => ssh.directory(id));

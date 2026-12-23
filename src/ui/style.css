@@ -206,7 +206,7 @@ code, kbd { font-family: SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .empty-state p { max-width: 48ch; color: var(--muted); margin: 0; }
 .empty-state .settings-icon { width: 46px; height: 46px; margin-bottom: 3px; border-radius: var(--radius-card); color: var(--muted); background: var(--raise); }
 .empty-state .primary { margin-top: 4px; }
-#work { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#work { --session-toolbar-height: 42px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .tabbar { min-width: 0; flex: 0 1 auto; display: flex; align-items: center; gap: 5px; }
 #tabs { min-width: 0; width: max-content; overflow: auto hidden; gap: 5px; padding: 2px; scrollbar-width: none; overscroll-behavior-x: contain; }
 #tabs::-webkit-scrollbar { display: none; }
@@ -263,7 +263,7 @@ code, kbd { font-family: SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .quick-connect-group .tab-choice + .tab-choice { margin-top: 3px; }
 .quick-connect-group .tab-choice:nth-child(odd):not(:hover) { background: #ffffff06; }
 .tab-choice[aria-current="true"] { color: var(--accent); background: var(--selected); }
-#toolbar { flex: none; flex-wrap: wrap; min-height: 42px; padding: 4px 10px; background: var(--bar); border-bottom: 1px solid var(--border); }
+#toolbar { flex: none; flex-wrap: wrap; min-height: var(--session-toolbar-height); padding: 4px 10px; background: var(--bar); border-bottom: 1px solid var(--border); }
 #context { min-width: 0; flex: 1 1 180px; }
 #context > span { flex: none; }
 #toolbar-actions { min-width: 0; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
@@ -342,6 +342,8 @@ code, kbd { font-family: SFMono-Regular, Menlo, monospace; font-size: 12px; }
 #terminal-views, .terminal-view { position: absolute; inset: 0; overflow: hidden; }
 .terminal-view { padding: 12px 10px 8px 14px; background: var(--terminal-background, var(--terminal)); }
 .terminal-surface, .terminal-surface .xterm { height: 100%; }
+/* Size the initial PTY for the connected view, even behind the connection page. */
+#toolbar[hidden] + #content .terminal-surface { height: calc(100% - var(--session-toolbar-height)); }
 .terminal-surface .xterm-viewport { background-color: var(--terminal-background, var(--terminal)); }
 .terminal-suggestion { position: absolute; z-index: 1; opacity: .58; white-space: pre; pointer-events: none; user-select: none; }
 .connection-page {
