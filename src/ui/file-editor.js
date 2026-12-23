@@ -217,6 +217,19 @@ function mixedFormatChanges(doc, formatted) {
   return changes;
 }
 
+export function previewText(file) {
+  if (typeof file.text === 'string' && typeof file.revision === 'string' && file.revision) return file.text;
+  if (!file.previewBytes || !['GB18030', 'UTF-16LE', 'UTF-16BE'].includes(file.encoding)) {
+    throw new Error('未收到完整的文件内容，请重新打开。');
+  }
+  try {
+    const bytes = Uint8Array.from(atob(file.previewBytes), c => c.charCodeAt(0));
+    const text = new TextDecoder(file.encoding, { fatal: true }).decode(bytes);
+    if (text && !/[\x00-\x08\x0e-\x1f\x7f]/.test(text)) return text;
+  } catch { /* Invalid byte sequences must not produce replacement characters. */ }
+  throw new Error('无法识别文件编码或内容包含二进制数据，可下载原文件查看。');
+}
+
 export function open(parent, path, text, onChange, dark, onPosition = () => {}, onSearch = () => {}) {
   let format = detectFormat(path, text);
   const otherShell = /^(?:\.z(?:shrc|profile|shenv)|.*\.(?:zsh|ksh))$/i.test(path.split('/').at(-1)) || /^#![^\n]*\b(?:zsh|ksh)\b/.test(text);

@@ -1878,6 +1878,32 @@ async function main() {
     await run('Input.dispatchMouseEvent', {type:'mouseReleased', ...directoryLink, modifiers, button:'left', clickCount:1});
     await wait(`previewCalls.some(([type, value]) => type === 'input' && value.data === ${JSON.stringify("cd -- '/srv/app/folder'\r")})`);
     assert.equal(await js('dialog.open'), false, `${prefix}click enters the terminal directory without a dialog`);
+    const scriptPoint = await js(String.raw`(async () => {
+      closeHostMenu();
+      const {terminal, paths} = active;
+      paths.reset();
+      window.scriptRead = api.files.readText;
+      window.scriptInspect = api.files.inspect;
+      api.files.inspect = async ({path}) => ({path,kind:'file'});
+      api.files.readText = async ({path}) => ({path, encoding:'GB18030',
+        previewBytes:btoa('#!/bin/sh\r\n# \xd6\xd0\xce\xc4\r\n')});
+      await new Promise(done => terminal.write('\r\n-rwxr-xr-x 1 a b 18 Dec 19 16:45 app.sh\r\n[ops@api app]$ ',done));
+      terminal.scrollToBottom();
+      await new Promise(requestAnimationFrame);
+      const rect = terminal.element.querySelector('.xterm-screen').getBoundingClientRect();
+      const {baseY,cursorY,viewportY} = terminal.buffer.active;
+      return {x:rect.left+35*rect.width/terminal.cols,y:rect.top+(baseY+cursorY-viewportY-0.5)*rect.height/terminal.rows};
+    })()`);
+    await run('Input.dispatchMouseEvent', {type:'mousePressed', ...scriptPoint, modifiers, button:'left', clickCount:1});
+    await run('Input.dispatchMouseEvent', {type:'mouseReleased', ...scriptPoint, modifiers, button:'left', clickCount:1});
+    await wait("fileEditor.querySelector('.cm-content')?.textContent.includes('中文')");
+    assert(await js("fileEditor.querySelector('.file-editor-identity').textContent.includes('/srv/app/app.sh') && fileEditor.querySelector('[aria-label=编辑]').disabled"));
+    await key('s', 'KeyS', 83);
+    assert.equal(await js("previewCalls.filter(([type])=>type==='save-text').length"),0);
+    await js("fileEditor.querySelector('[aria-label=关闭]').click();api.files.inspect=scriptInspect;api.files.readText=scriptRead");
+    await wait("!fileEditor.open && !fileEditor.querySelector('.file-editor-content')");
+    await js('closeHostMenu()');
+    console.log(`${platform}: PASS ${prefix}click on listed GB18030 shell script, read-only with no save`);
     await js("openTerminalPath(active, '/srv/app/config.json')");
     await wait("Boolean(fileEditor.querySelector('.cm-content'))");
     await js("fileEditor.querySelector('[aria-label=编辑]').click(); fileEditor.querySelector('.cm-content').focus(); document.execCommand('insertText', false, ' ')");

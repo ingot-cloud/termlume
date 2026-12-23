@@ -3187,6 +3187,26 @@ async fn macos_remote_mutations_upload_directory_and_edit_conflicts() {
         && matches!(e["status"].as_str(), Some("done" | "failed"))).await;
     assert_eq!(result["status"], "done", "{result}");
     assert_eq!(std::fs::read(directory.join(name)).unwrap(), b"edit\n");
+    let script = target.with_extension("sh");
+    for (bytes, encoding) in [
+        (b"#!/bin/sh\r\n# \xd6\xd0\xce\xc4\r\n".as_slice(), "GB18030"),
+        (b"\xff\xfe#\0!\0".as_slice(), "UTF-16LE"),
+        (b"\xfe\xff\0#\0!".as_slice(), "UTF-16BE"),
+    ] {
+        std::fs::write(&script, bytes).unwrap();
+        let preview = call(&ws, "files:read-text", json!({"id":tab,"path":script})).await;
+        assert_eq!(preview["encoding"], encoding);
+        assert_eq!(preview["previewBytes"], STANDARD.encode(bytes));
+        assert!(preview.get("revision").is_none());
+        assert!(dispatch(&ws, "files:save-text", json!({"id":tab,"path":script,"revision":"invalid","text":""})).await.is_err());
+        assert_eq!(std::fs::read(&script).unwrap(), bytes);
+    }
+    for text in ["", "\u{feff}#!/bin/sh\r\n# 中文\r\n"] {
+        std::fs::write(&script, text).unwrap();
+        let preview = call(&ws, "files:read-text", json!({"id":tab,"path":script})).await;
+        assert_eq!(preview["text"], text);
+        assert!(preview["revision"].is_string());
+    }
     let duplicate = call(&ws, "files:prepare", download).await;
     assert_eq!(duplicate["files"][0]["canReplace"], true);
     call(&ws, "files:discard", duplicate["ticket"].clone()).await;

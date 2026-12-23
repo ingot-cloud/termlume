@@ -780,10 +780,28 @@
     await tick();
     api.files.readText = readText;
     assert(document.activeElement.id === 'file-editor-title' &&
+      fileEditor.querySelector('.file-editor-content').innerText.includes('文件超出编辑器大小限制') &&
       [...fileEditor.querySelectorAll('.actions button:not([hidden])')].map(b => b.textContent).join('、') === '下载、…、格式化、查找、跳行、自动换行、编辑、关闭' && findButton(fileEditor, '编辑').disabled,
-      '文件无法编辑时，焦点停在标题，操作顺序一致');
+      '读取失败时正文显示错误，焦点停在标题且禁止编辑');
     findButton(fileEditor, '关闭').click();
     await tick();
+    for (const [response, expected, editable] of [
+      [{text:'', revision:'empty'}, '0 字节', true],
+      [{text:'\ufeff#!/bin/sh\r\n# 中文\r\n',revision:'utf8'}, '中文', true],
+      [{encoding:'UTF-16LE',previewBytes:btoa('\xff\xfe\x2d\x4e\x87\x65')}, '中文', false],
+      [{encoding:'UTF-16BE',previewBytes:btoa('\xfe\xff\x4e\x2d\x65\x87')}, '中文', false],
+      [{encoding:'GB18030',previewBytes:btoa('\xff')}, '无法识别文件编码', false],
+      [{revision:'missing'}, '未收到完整的文件内容', false],
+    ]) {
+      api.files.readText = async ({path}) => ({path, ...response});
+      openRemoteFile(production, '/srv/app/existing.sh');
+      await tick();
+      assert(fileEditor.innerText.includes(expected) && findButton(fileEditor,'编辑').disabled === !editable,
+        '脚本预览正确识别内容和编辑权限 · ' + (response.encoding || response.revision));
+      findButton(fileEditor, '关闭').click();
+      await tick();
+    }
+    api.files.readText = readText;
     await openLinkedTerminalPath(production, '/srv/app/config.json');
     await tick();
     assert(fileEditor.open && !dialog.open && fileEditor.querySelector('.cm-line span'), `文件直接打开，按 JSON 格式高亮（${fileEditor.querySelector('[role=status]')?.textContent || '无提示'}）`);

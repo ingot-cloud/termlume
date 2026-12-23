@@ -1433,15 +1433,34 @@ async fn read_bounded_text(
     if bytes.len() > EDITOR_LIMIT {
         return Ok((None, attrs));
     }
-    if std::str::from_utf8(&bytes).is_err() || bytes.contains(&0) {
-        return Err(EDITOR_FILE_ERROR.into());
-    }
+    check_editor_length(attrs.size, bytes.len())?;
     Ok((Some(bytes), attrs))
+}
+
+fn check_editor_length(expected: Option<u64>, actual: usize) -> Result<(), String> {
+    if expected.is_some_and(|size| size != actual as u64) {
+        return Err("文件在读取期间发生变化或未读完整，请重新打开。".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn editor_length_rejects_incomplete_and_growing_files() {
+    assert!(check_editor_length(Some(3457), 0).is_err());
+    assert!(check_editor_length(Some(3457), 3456).is_err());
+    assert!(check_editor_length(Some(3457), 3458).is_err());
+    assert!(check_editor_length(Some(0), 0).is_ok());
+    assert!(check_editor_length(None, 3457).is_ok());
 }
 
 async fn read_editor_file(sftp: &SftpSession, path: &str) -> Result<(Vec<u8>, FileAttributes), String> {
     let (bytes, attrs) = read_bounded_text(sftp, path).await?;
-    Ok((bytes.ok_or(EDITOR_FILE_ERROR)?, attrs))
+    let bytes = bytes.ok_or(EDITOR_FILE_ERROR)?;
+    if std::str::from_utf8(&bytes).is_err() || bytes.contains(&0) {
+        return Err(EDITOR_FILE_ERROR.into());
+    }
+    Ok((bytes, attrs))
 }
 
 async fn editor_read(sftp: &SftpSession, path: &str) -> Result<(Vec<u8>, Stat), String> {
@@ -1468,10 +1487,21 @@ pub async fn read_text(session: &Session, path: &str) -> Result<Value, String> {
     let Some(bytes) = bytes else {
         return Ok(json!({"path": path, "tooLarge": true}));
     };
-    let revision = text_revision(&bytes, &attrs);
-    Ok(
-        json!({"path": path, "text": String::from_utf8(bytes).map_err(error)?, "revision": revision}),
-    )
+    if !bytes.contains(&0) {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            return Ok(json!({"path": path, "text": text, "revision": text_revision(&bytes, &attrs)}));
+        }
+    }
+    // Non-UTF-8 previews have no editable revision. The WebView's strict
+    // TextDecoder handles these without converting the original on disk.
+    let encoding = match bytes.as_slice() {
+        [0xff, 0xfe, ..] => "UTF-16LE",
+        [0xfe, 0xff, ..] => "UTF-16BE",
+        _ if !bytes.contains(&0) && !bytes.starts_with(&[0xef, 0xbb, 0xbf]) => "GB18030",
+        _ => return Err("文件包含二进制数据或编码不受支持，可下载原文件查看。".into()),
+    };
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    Ok(json!({"path": path, "previewBytes": STANDARD.encode(bytes), "encoding": encoding}))
 }
 
 pub async fn save_text(

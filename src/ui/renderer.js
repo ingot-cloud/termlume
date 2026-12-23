@@ -6087,6 +6087,7 @@ function openRemoteFile(tab, path, trigger) {
     const latest = await api.files.readText({ id: tab.id, path: remotePath, expectedRoute: route });
     if (!readySession(tab, sessionAttempt) || latest.path !== remotePath) throw new Error('连接目标已变化，草稿已保留。');
     if (latest.tooLarge) throw new Error('远端文件已超过 4 MiB，草稿已保留。');
+    if (typeof latest.text !== 'string' || !latest.revision) throw new Error('远端文件已无法按 UTF-8 编辑，草稿已保留。');
     return latest;
   }
   async function openComparison() {
@@ -6155,7 +6156,7 @@ function openRemoteFile(tab, path, trigger) {
     refresh();
   }
   function refresh() {
-    edit.disabled = !view || busy;
+    edit.disabled = !view || !revision || busy;
     const connected = readySession(tab, attempt);
     connectionBar.hidden = !editing || connected;
     reconnect.disabled = busy || Boolean(formatRequest) || tab.status === 'connecting';
@@ -6186,7 +6187,7 @@ function openRemoteFile(tab, path, trigger) {
     editor.focus();
   }
   const edit = action('edit', '编辑', () => {
-    if (!view || editing || busy) return;
+    if (!view || !revision || editing || busy) return;
     view.search(false);
     view.writable(true);
     editing = true;
@@ -6401,6 +6402,7 @@ function openRemoteFile(tab, path, trigger) {
   window.overlays.show(fileEditor);
   title.focus({ preventScroll: true });
   function mountFile(file) {
+    const text = window.TermlumeFileEditor.previewText(file);
     revision = file.revision;
     const draftChanged = () => {
       if (!busy && !formatRequest) notice.textContent = '';
@@ -6409,20 +6411,31 @@ function openRemoteFile(tab, path, trigger) {
     const updatePosition = (line, column, selected) => {
       position.textContent = `行 ${line}，列 ${column}${selected ? ` · 已选 ${selected}` : ''}`;
     };
-    view = window.TermlumeFileEditor.open(content, remotePath, file.text, draftChanged,
+    content.hidden = false;
+    view = window.TermlumeFileEditor.open(content, remotePath, text, draftChanged,
       document.documentElement.dataset.theme === 'dark', updatePosition, open => search.setAttribute('aria-pressed', String(open)));
     editor = view.editor;
     savedFile = view.snapshot();
-    content.hidden = false;
     if (!modes.length) for (const name of window.TermlumeFileEditor.formatNames) modes.add(new Option(name, name));
     modes.value = view.format;
     modes.dispatchEvent(new Event('input'));
     languagePicker.hidden = false;
-    format.textContent = 'UTF-8';
+    format.textContent = file.encoding || 'UTF-8';
     updatePosition(1, 1, 0);
-    notice.textContent = '';
+    notice.textContent = !revision ? '按 ' + file.encoding + ' 解码，仅供预览' : text ? '' : '远端文件为空（0 字节）';
+    edit.title = revision ? '编辑当前文件' : '仅支持编辑 UTF-8 文件，可下载原文件';
     refresh();
     if (document.activeElement === title) editor.focus();
+  }
+  function unavailable(reason) {
+    editor?.destroy();
+    editor = view = undefined;
+    languagePicker.hidden = true;
+    content.replaceChildren(node('div', 'empty-state', settingsIcon('file'),
+      node('h3', '', '无法预览远端文件'), node('p', '', reason)));
+    content.hidden = false;
+    notice.textContent = reason;
+    refresh();
   }
   void (async () => {
     try {
@@ -6430,10 +6443,10 @@ function openRemoteFile(tab, path, trigger) {
       if (!fileEditor.open || !content.isConnected) return;
       if (!readySession(tab, attempt)) throw new Error('SSH 会话已变化。请重新打开文件。');
       ({ path: remotePath, revision, route } = file);
-      recordOpenedFile(tab, attempt, remotePath);
       if (file.tooLarge) {
         const largeLog = window.TermlumeFileEditor.isLogFile(remotePath) || remotePath === tab.host.logPath;
-        if (!largeLog) { notice.textContent = '文件超过 4 MiB，可下载到本机查看。'; return; }
+        if (!largeLog) return unavailable('文件超过 4 MiB，可下载到本机查看。');
+        recordOpenedFile(tab, attempt, remotePath);
         async function openLog(action) {
           if (busy) return;
           if (!readySession(tab, attempt)) { notice.textContent = 'SSH 会话已变化，请重新打开日志。'; return; }
@@ -6458,7 +6471,10 @@ function openRemoteFile(tab, path, trigger) {
         return;
       }
       mountFile(file);
-    } catch (error) { notice.textContent = message(error); }
+      recordOpenedFile(tab, attempt, remotePath);
+    } catch (error) {
+      if (fileEditor.open && content.isConnected) unavailable(message(error));
+    }
   })();
 }
 
