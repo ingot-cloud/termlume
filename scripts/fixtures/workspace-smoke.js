@@ -1535,6 +1535,45 @@
     previewListener({ type: 'session', id: retryTab.id, status: 'closed', exited: true });
     assert(!tabs.has(retryTab.id) && active === production && !splitLayout, '远端 Shell 正常退出关闭标签并返回另一分屏');
 
+    {
+      const hasPassword = api.hosts.hasPassword;
+      const host = { ...previewHosts[0], id: 'saved-retry', auth: 'password' };
+      const requests = [];
+      api.hosts.hasPassword = async id => id === host.id;
+      api.ssh.connect = async request => { requests.push(request); };
+      const tab = await openHost(host);
+      const fail = () => previewListener({ type: 'session', id: tab.id, status: 'closed',
+        retryWithPassword: true, retryable: false, message: 'SSH 握手失败：连接超时。' });
+      const action = label => findButton(tab.connectionPage, label);
+      fail();
+      assert(action('重新连接')?.classList.contains('primary') && action('重新输入密码') && action('关闭'),
+        '使用已保存密码握手超时后，同时提供重连、重新输入密码和关闭');
+      action('重新连接').click(); await tick();
+      assert(active === tab && tab.status === 'connecting' && !dialog.open && requests.length === 2 &&
+        requests.every(request => request.id === tab.id && request.useSaved && !request.secret),
+        '重连在原标签复用已保存密码，不弹窗也不传递明文密码');
+      fail();
+      action('重新输入密码').click(); await tick();
+      assert(dialog.open && dialog.querySelector('input[type=password]').value === '' && requests.length === 2,
+        '手动改输密码时等待用户输入');
+      findButton(dialog, '取消').click(); await tick();
+      assert(action('重新连接') && action('重新输入密码') && requests.length === 2, '取消输入后仍可选择原凭据重连');
+      action('重新输入密码').click(); await tick();
+      dialog.querySelector('input[type=password]').value = 'replacement-fixture';
+      findButton(dialog, '连接').click(); await tick();
+      assert(requests.length === 3 && requests[2].id === tab.id && !requests[2].useSaved &&
+        requests[2].secret === 'replacement-fixture', '重新输入密码只使用本次输入');
+      api.hosts.hasPassword = hasPassword;
+      previewListener({ type: 'session', id: tab.id, status: 'closed', message: 'SSH 认证失败。' });
+      action('重新连接').click(); await tick();
+      assert(dialog.open && dialog.querySelector('input[type=password]').value === '' && requests.length === 3,
+        '已保存密码不可用时重连需重新认证，不保留上次手动输入的密码');
+      findButton(dialog, '取消').click(); await tick();
+      api.ssh.connect = connect;
+      removeTab(tab);
+      selectTab(production);
+    }
+
     const resourceHostCount = previewHosts.length;
     const resourceIdentityCount = previewIdentities.length;
     {

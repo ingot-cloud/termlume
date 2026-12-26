@@ -4642,8 +4642,11 @@ function renderConnectionPage(tab) {
         renderConnectionPage(tab);
       }, 'outlined'));
     } else {
-      actions.append(button(tab.promptForPassword ? '重新输入密码' : tab.attempts ? '重新连接' : '连接',
-        () => connect(tab, tab.promptForPassword), 'primary'));
+      actions.append(button(tab.attempts || tab.status === 'closed' ? '重新连接' : '连接',
+        () => connect(tab, { enterPassword: false }), 'primary'));
+      if (tab.promptForPassword || tab.usedSavedPassword) {
+        actions.append(button('重新输入密码', () => connect(tab, { enterPassword: true }), 'outlined'));
+      }
     }
     if (tab.status === 'closed' && tab.host.auth === 'key' && !tab.temporary) {
       actions.append(button('编辑主机认证', () => editHost(hosts.find(host => host.id === tab.host.id) || tab.host), 'outlined'));
@@ -4685,7 +4688,7 @@ function renderContext() {
   }
   if (groupConnect) controls.append(button('连接全部', () => Promise.all(waiting.map(peer => {
     if (['idle', 'closed'].includes(peer.status) && !peer.closing && !vaultStatus.locked) {
-      return connect(peer, peer.promptForPassword, false, true);
+      return connect(peer, { paneCredentials: true });
     }
   })), 'primary', '连接全部'));
   if (tab.pendingTransfer && readySession(tab)) {
@@ -4853,7 +4856,7 @@ async function saveTemporaryHost(tab) {
   }
 }
 
-async function connect(tab, enterPassword = false, automatic = false, paneCredentials = false, login) {
+async function connect(tab, { enterPassword = tab.promptForPassword, automatic = false, paneCredentials = false, login } = {}) {
   clearTimeout(tab.reconnectTimer);clearTimeout(tab.stableTimer);
   tab.reconnectTimer=undefined;
   if(!automatic){tab.retryCount=0;tab.reconnectCancelled=false;}
@@ -4879,7 +4882,7 @@ async function connect(tab, enterPassword = false, automatic = false, paneCreden
         Object.assign(host, { auth: entered.auth, keyPath: entered.keyPath });
         return { secret: entered.secret, useSaved: false };
       }
-      const useSaved = host.auth === 'password' && !enterPassword && !tab.promptForPassword && await api.hosts.hasPassword(host.id);
+      const useSaved = host.auth === 'password' && !enterPassword && await api.hosts.hasPassword(host.id);
       if (!tabs.has(tab.id) || tab.closing || vaultStatus.locked) return;
       if(automatic&&!automaticCredential(host.auth,useSaved)) throw new Error('自动重连需要手动输入凭据，请点击连接继续。');
       const credentials = host.auth === 'agent' || (host.auth === 'key' && api.hosts.hasKeyPassphrase) || useSaved ? { secret: '' } : await enterCredential(host, isJump, paneCredentials ? tab : undefined);
@@ -4892,7 +4895,7 @@ async function connect(tab, enterPassword = false, automatic = false, paneCreden
     if (!tabs.has(tab.id) || tab.closing) return;
     if (!credentials || vaultStatus.locked) { updateSession(tab, 'idle', '已取消连接。'); return; }
     tab.usedSavedPassword = credentials.useSaved || jumpCredentials?.useSaved;
-    if (enterPassword) tab.promptForPassword = true;
+    tab.promptForPassword = enterPassword;
     tab.files.generation = (tab.files.generation || 0) + 1;
     tab.files.entries = undefined;
     tab.files.error = '';
@@ -4920,7 +4923,7 @@ async function openHost(host, { force = false, draftTab, connectNow = true, temp
   attachTerminal(tab);
   tabs.set(tab.id, tab);
   selectTab(tab);
-  if (connectNow) await connect(tab, false, false, false, login);
+  if (connectNow) await connect(tab, { login });
   else updateSession(tab, 'idle', '点击「连接」开始 SSH 会话。');
   return tab;
 }
@@ -7402,7 +7405,7 @@ async function reconnectTransfer(job, action) {
   if (!tab || vaultStatus.locked) return;
   tab.pendingTransfer = {job, action, legacyHost: original ? undefined : host.id};
   if (readySession(tab)) return continueTransferAction(tab);
-  if (['idle', 'closed'].includes(tab.status)) await connect(tab, false, false, true);
+  if (['idle', 'closed'].includes(tab.status)) await connect(tab, { paneCredentials: true });
 }
 
 function renderJobActions(job, row) {
@@ -7506,7 +7509,7 @@ api.onEvent((event) => {
         tab.reconnectTimer = setTimeout(() => {
           tab.reconnectTimer = undefined;
           if (tabs.has(tab.id) && tab.status === 'closed' && !vaultStatus.locked && !dialog.open && !tab.reconnectCancelled && !tab.closing) {
-            void connect(tab, false, true);
+            void connect(tab, { automatic: true });
           } else renderConnectionPage(tab);
         }, delay);
         renderConnectionPage(tab);
